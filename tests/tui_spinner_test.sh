@@ -36,6 +36,8 @@ start_tmux() {
     sleep 0.3
 }
 
+# Tests exercise the direct-API fallback mode (--api); the default pilot mode
+# requires the freebuff CLI and a logged-in session.
 send() {
     tmux send-keys -t "$TMUX_SESSION" "$@"
 }
@@ -105,19 +107,20 @@ cd "$ROOT"
 # ============================================================================
 echo "[1] Initial Layout"
 start_tmux
-send "env HOME=${TEST_HOME} ${BINARY}" Enter
+send "env HOME=${TEST_HOME} ${BINARY} --api" Enter
 wait_for 1
 
 VISIBLE=$(full_text)
 
 assert_contains "Program renders OpenCola" "OpenCola" "$VISIBLE"
-assert_contains "Banner main line" "OpenCola - minimal coding agent" "$VISIBLE"
+assert_contains "Banner main line" "OpenCola small coding agent" "$VISIBLE"
+
 assert_contains "Banner author line" "by Francesco Bianco" "$VISIBLE"
-assert_contains "Banner help hint" "Type /help for a list of commands." "$VISIBLE"
+assert_contains "Banner help hint" "type /help for a list of commands" "$VISIBLE"
 
 STATUS_LINE=$(last_line_clean)
 assert_eq "Status bar initial format" \
-    " OpenCola v0.1.0  Provider: none  Model: none  Status: Disconnected" \
+    " OpenCola v2.0.0  Provider: none  Model: none  Status: Disconnected" \
 	"$STATUS_LINE"
 
 PROMPT_LINE=$(capture_visible | tail -3 | head -1 | sed 's/[[:space:]]*$//')
@@ -135,7 +138,7 @@ wait_for 0.3
 # After 300ms (6 ticks) the frame should have changed from "..."
 STATUS_LINE_AFTER=$(last_line_clean)
 assert_contains "Spinner activated statusbar still has logo" \
-    "OpenCola v0.1.0" "$STATUS_LINE_AFTER"
+    "OpenCola v2.0.0" "$STATUS_LINE_AFTER"
 
 # The frame should be visible only after the Status value and should advance.
 echo -n "  TEST  Spinner frame advanced ... "
@@ -169,7 +172,7 @@ wait_for 0.2
 # After turning off, frame should be back to " - "
 STATUS_LINE_OFF=$(last_line_clean)
 assert_eq "Status bar after spinner off" \
-    " OpenCola v0.1.0  Provider: none  Model: none  Status: Disconnected" \
+    " OpenCola v2.0.0  Provider: none  Model: none  Status: Disconnected" \
     "$STATUS_LINE_OFF"
 
 echo ""
@@ -188,7 +191,7 @@ send "clear" Enter
 wait_for 0.3
 
 VISIBLE=$(full_text)
-assert_not_contains "Clear hides startup banner" "OpenCola - minimal coding agent" "$VISIBLE"
+assert_not_contains "Clear hides startup banner" "OpenCola small coding agent" "$VISIBLE"
 assert_not_contains "Clear hides credits" "by Francesco Bianco" "$VISIBLE"
 
 PROMPT_LINE=$(capture_visible | tail -3 | head -1 | sed 's/[[:space:]]*$//')
@@ -198,7 +201,7 @@ assert_eq "Clear spacer line before status bar is empty" "" "$BLANK_LINE"
 
 STATUS_LINE=$(last_line_clean)
 assert_eq "Status bar after clear" \
-    " OpenCola v0.1.0  Provider: none  Model: none  Status: Disconnected" \
+    " OpenCola v2.0.0  Provider: none  Model: none  Status: Disconnected" \
     "$STATUS_LINE"
 
 echo ""

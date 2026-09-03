@@ -1,18 +1,28 @@
-
-        O P E N C O L A   v 0 . 1 . 0
-        Minimal coding agent for terminal
+O P E N C O L A   v 2 . 0 . 0
+        Minimal coding agent harness
+             for the Freebuff CLI
              by Francesco Bianco
 
-> /connect opencode
-Please enter your API key for opencode:
-> ****************************
-Connected to opencode
+OpenCola keeps the minimal philosophy of pi: a small pure-Go terminal client
+with a prompt line, history, tab completion and a status bar. But instead of
+paying for models, it pilots the **Freebuff CLI** — a Go-managed pty wraps
+`freebuff`, relays its screen byte-for-byte, and injects your prompts. You get
+pi-style simplicity and Freebuff's free models.
 
-> What is the capital of France?
-According to my knowledge, the capital of France is Paris.
-... OpenCola v0.1.0  Provider: opencode  Model: gpt-4o  Status: Connected
+```
+┌──────────────────────────────────────────────────────────┐
+│  freebuff (the agent, full UI, fully interactive)        │
+│                                                          │
+│  > add a Makefile target for lint                        │
+│  ✓ found the project, added target, ran it               │
+├──────────────────────────────────────────────────────────┤
+│> your next prompt                          (opencola)    │
+│ OpenCola v2.0.0 · freebuff 0.0.167 · model deepseek/…    │
+└──────────────────────────────────────────────────────────┘
+```
 
----
+Freebuff does all the agent work — context, tools, file edits, model routing —
+so opencola stays tiny: a pty wrapper, a readline, a status bar. Pure Go.
 
 ## Install
 
@@ -20,60 +30,82 @@ According to my knowledge, the capital of France is Paris.
 git clone https://github.com/francescobianco/opencola.git
 cd opencola
 make build
+
+# the freebuff CLI (once)
+npm install -g freebuff
+freebuff login
 ```
 
 ## Quick Start
 
 ```bash
 ./opencola
-/connect opencode
-/models
-What is the capital of France?
-/exit
+# Ctrl-o        toggle focus between freebuff and the opencola input strip
+# type a prompt, press Enter → sent to freebuff, focus returns to freebuff
+# /help /status /model /quit
+```
+
+Or launch straight into a task:
+
+```bash
+./opencola "add a Makefile target for lint"
+```
+
+Continue a conversation and pick a directory:
+
+```bash
+./opencola --continue --cwd ~/my-project
 ```
 
 ## Commands
 
 | Command | Description |
 |---|---|
-| `/connect <provider>` | Connect to an LLM provider |
-| `/model <slug>` | Select a model by slug |
-| `/models` | Open the model selector |
-| `/reset` | Clear conversation history |
-| `/clear` | Clear the screen |
-| `/status` | Redraw the status bar |
-| `/exit`, `/quit`, `:q` | Exit the program |
+| `<prompt>` + Enter | Send the prompt to freebuff and hand it focus |
+| `Ctrl-o` | Toggle focus between freebuff and the opencola input strip |
+| `/help` | Show pilot commands |
+| `/status` | Show freebuff version, model, focus and cwd |
+| `/model` | Show the active freebuff model |
+| `/quit` | Stop freebuff and exit opencola |
 
-## Features
+When focus is on freebuff, every key goes to freebuff untouched — use its own
+commands (`/model`, etc.) directly.
 
-- **TUI-first** — clean terminal interface with persistent status bar
-- **Provider system** — opencode, opencode-go, opencode-zen
-- **Prompt hiding** — the input line clears during processing, spinner signals activity
-- **Tab completion** — commands and provider names autocomplete
-- **Command history** — persists across sessions via `~/.config/opencola/history`
-- **Vim easter egg** — `:q`, `:wq`, `:q!` all work
-- **Lightweight** — pure Go, zero heavy TUI dependencies (only `golang.org/x/term`)
+## Direct-API Fallback
+
+If the `freebuff` CLI is not installed — or you pass `--api` — opencola falls
+back to its built-in agent loop against any OpenAI-compatible endpoint
+(`/connect`, `/models`, `/model <slug>`, `/reset`, ...). The old behavior is
+preserved for `opencola --api`.
 
 ## Configuration
 
 ```
-~/.config/opencola/config.json    — full JSON config with provider history
-~/.opencolarc                     — simple .env format
+~/.config/manicode/settings.json    — freebuff state (model, mode) read by the status bar
+~/.config/opencola/config.json      — direct-API providers (fallback mode)
+~/.opencolarc                       — direct-API .env (fallback mode)
 ```
 
 ## Project Structure
 
 ```
-cmd/cli.go       — TUI layout, commands, spinner, status bar
+cmd/cli.go       — arg parsing, mode dispatch, direct-API TUI
+cmd/pilot.go     — freebuff pty passthrough, chrome overlay, prompt injection
 cmd/input.go     — readline with history, tab completion, arrow keys
 cmd/terminal.go  — terminal size via ioctl
-agent/agent.go   — agent loop, tool orchestration
-provider/        — Provider interface + OpenAI SDK implementation
-config/          — JSON and .env config loading
-session/         — conversation message history
-tools/           — read_file, write_file, exec tools
+provider/        — Provider interface + OpenAI SDK implementation (fallback)
+agent/           — agent loop, tool orchestration (fallback)
+config/          — JSON and .env config loading (fallback)
+session/         — conversation message history (fallback)
+tools/           — read_file, write_file, exec tools (fallback)
 tests/           — tmux-based TUI tests with reference captures
 ```
+
+## Requirements
+
+- Go 1.25+ to build
+- `freebuff` CLI (npm install -g freebuff) for pilot mode
+- No tmux, no browser, no API key — the wrapper is a Go-managed pty
 
 ## License
 

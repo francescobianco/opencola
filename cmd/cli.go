@@ -16,8 +16,105 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "0.1.0"
+const version = "2.0.0"
 const author = "by Francesco Bianco <bianco@javanile.org>"
+
+type runOptions struct {
+	apiMode   bool
+	continueS bool
+	cwd       string
+	prompt    string
+	showHelp  bool
+	showVer   bool
+}
+
+// Run is the opencola entry point. By default it pilots the freebuff CLI in a
+// Go-managed pty (free models, minimal wrapper). When freebuff is missing or
+// --api is given, it falls back to the built-in direct-API agent loop.
+func Run() error {
+	opts, err := parseArgs(os.Args[1:])
+	if err != nil {
+		return err
+	}
+
+	if opts.showHelp {
+		printUsage()
+		return nil
+	}
+	if opts.showVer {
+		fmt.Printf("OpenCola v%s\n", version)
+		return nil
+	}
+
+	if !opts.apiMode && findFreebuff() == "" {
+		fmt.Fprintln(os.Stderr, "OpenCola: freebuff CLI not found — falling back to direct API mode. Install freebuff with: npm install -g freebuff")
+		opts.apiMode = true
+	}
+
+	if opts.apiMode {
+		return runAPIMode()
+	}
+	return runFreebuffMode(pilotOptions{
+		cwd:       opts.cwd,
+		continueS: opts.continueS,
+		prompt:    opts.prompt,
+	})
+}
+
+func parseArgs(args []string) (runOptions, error) {
+	var opts runOptions
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--api":
+			opts.apiMode = true
+		case "--continue":
+			opts.continueS = true
+		case "--cwd":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("--cwd requires a directory")
+			}
+			i++
+			opts.cwd = args[i]
+		case "-h", "--help":
+			opts.showHelp = true
+		case "-v", "--version":
+			opts.showVer = true
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return opts, fmt.Errorf("unknown flag: %s", arg)
+			}
+			if opts.prompt != "" {
+				opts.prompt += " " + arg
+			} else {
+				opts.prompt = arg
+			}
+		}
+	}
+
+	return opts, nil
+}
+
+func printUsage() {
+	fmt.Println("OpenCola v" + version + " — minimal coding agent harness for the Freebuff CLI (free models)")
+	fmt.Println()
+	fmt.Println("Usage:")
+	fmt.Println("  opencola [flags] [prompt]")
+	fmt.Println()
+	fmt.Println("Flags:")
+	fmt.Println("  --api           direct-API mode (fallback when freebuff is not installed)")
+	fmt.Println("  --continue      continue the last freebuff conversation")
+	fmt.Println("  --cwd <dir>     working directory for freebuff (default: current dir)")
+	fmt.Println("  -h, --help      show this help")
+	fmt.Println("  -v, --version   print version")
+	fmt.Println()
+	fmt.Println("Inside opencola:")
+	fmt.Println("  Ctrl-o              toggle focus between freebuff and the opencola input strip")
+	fmt.Println("  <prompt> + Enter    send the prompt to freebuff and hand it focus")
+	fmt.Println("  /help /status /model /quit")
+	fmt.Println()
+}
 
 type providerProfile struct {
 	Slug         string
@@ -71,7 +168,7 @@ type TUI struct {
 	spinnerDone chan struct{}
 }
 
-func Run() error {
+func runAPIMode() error {
 	fmt.Print("\033[2J\033[H")
 
 	cfgPath := config.DefaultConfigPath()

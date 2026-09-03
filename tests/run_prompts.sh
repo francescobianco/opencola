@@ -52,7 +52,7 @@ run_prompt() {
 
     tmux new-session -d -s "$session" -x "$TMUX_WIDTH" -y "$TMUX_HEIGHT" \
         -c "$FIXTURES_DIR" \
-        "env HOME=${test_home} ${binary}"
+        "env HOME=${test_home} ${binary} --api"
     sleep "$WAIT_START"
 
     local prompt_text

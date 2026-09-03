@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -9,6 +10,11 @@ import (
 
 	"github.com/francescobianco/opencola/provider"
 	"golang.org/x/term"
+)
+
+var (
+	errPromptAbort = errors.New("prompt aborted")
+	errInterrupt   = errors.New("interrupt")
 )
 
 var slashCommands = []string{
@@ -45,6 +51,7 @@ type InputReader struct {
 	modelMenuSelected int
 	modelMenuOffset   int
 	modelMenuMaxRows  int
+	abortOnCtrlO      bool
 }
 
 func NewInputReader() *InputReader {
@@ -127,6 +134,22 @@ func (r *InputReader) ReadLine() (string, error) {
 	fmt.Print("\x1b[>1u")
 	defer fmt.Print("\x1b[<1u")
 
+	r.abortOnCtrlO = false
+	line, err := r.ReadLineWith(bufio.NewReader(os.Stdin))
+	if err == nil {
+		fmt.Print("\r\n")
+	}
+	return line, err
+}
+
+// ReadLineWith reads a single line from the provided reader using the
+// interactive editor (history, tab completion, arrow keys).
+//
+// Unlike ReadLine it does not touch the terminal mode and does not emit the
+// trailing newline: the caller owns raw mode, terminal restore, and any
+// newline it wants to echo. When the caller sets abortOnCtrlO, pressing
+// Ctrl-o returns errPromptAbort instead of a line.
+func (r *InputReader) ReadLineWith(reader *bufio.Reader) (string, error) {
 	r.buffer = make([]rune, 0)
 	r.cursorPos = 0
 	r.historyIndex = len(r.history)
@@ -135,8 +158,6 @@ func (r *InputReader) ReadLine() (string, error) {
 
 	r.renderLine()
 
-	reader := bufio.NewReader(os.Stdin)
-
 	for {
 		b, _, err := reader.ReadRune()
 		if err != nil {
@@ -144,6 +165,11 @@ func (r *InputReader) ReadLine() (string, error) {
 		}
 
 		switch b {
+		case 0x0f: // Ctrl-o
+			if r.abortOnCtrlO {
+				return "", errPromptAbort
+			}
+
 		case '\r':
 			if r.modelMenuActive {
 				r.acceptModelSelection()
@@ -153,14 +179,13 @@ func (r *InputReader) ReadLine() (string, error) {
 				r.history = append(r.history, line)
 			}
 			r.historyIndex = len(r.history)
-			fmt.Print("\r\n")
 			return line, nil
 
 		case '\n':
 			r.insertRune('\n')
 
 		case 3:
-			return "", fmt.Errorf("interrupt")
+			return "", errInterrupt
 
 		case 127, '\b':
 			if r.cursorPos > 0 {
@@ -485,7 +510,12 @@ func (r *InputReader) visualRowsForLine(textLen, termWidth int) int {
 func (r *InputReader) renderLine() {
 	terminalMu.Lock()
 	defer terminalMu.Unlock()
+	r.renderLineLocked()
+}
 
+// renderLineLocked is renderLine without acquiring terminalMu. Callers must
+// already hold terminalMu (e.g. the freebuff pilot drawing its chrome).
+func (r *InputReader) renderLineLocked() {
 	height := getTerminalHeight()
 	termWidth := getTerminalWidth()
 	inputRow := r.promptRow
