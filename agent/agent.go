@@ -43,6 +43,12 @@ func (a *Agent) SetMaxSteps(n int) {
 	}
 }
 
+// Restore replaces the conversation, for resuming a saved session. The
+// messages are kept byte for byte, so a restored engine cache still matches.
+func (a *Agent) Restore(messages []provider.Message) {
+	a.session.Messages = append([]provider.Message(nil), messages...)
+}
+
 // Messages returns a copy of the conversation so far.
 func (a *Agent) Messages() []provider.Message {
 	return append([]provider.Message(nil), a.session.Messages...)

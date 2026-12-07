@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -29,6 +30,7 @@ type OpenAIProvider struct {
 	allowedModels  map[string]struct{}
 	temperature    *float64
 	noThinking     bool
+	slot           *int // pinned engine slot, nil for any
 }
 
 // NewOpenAI builds a provider. baseURL may be an http(s) URL or
@@ -145,6 +147,7 @@ type chatRequest struct {
 	Logprobs           bool           `json:"logprobs,omitempty"`
 	TopLogprobs        int            `json:"top_logprobs,omitempty"`
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
+	IDSlot             *int           `json:"id_slot,omitempty"` // llama.cpp
 }
 
 type wireLogprob struct {
@@ -234,6 +237,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []T
 		Stream:        true,
 		StreamOptions: &streamOptions{IncludeUsage: true},
 		Temperature:   p.temperature,
+		IDSlot:        p.slot,
 	}
 	if p.noThinking {
 		req.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
@@ -254,7 +258,32 @@ func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []T
 	}
 	defer resp.Body.Close()
 
-	out, err := readStream(resp.Body, h)
+	// Note the arrival of the first token, for the time-to-first-token metric.
+	var firstToken time.Duration
+	mark := func() {
+		if firstToken == 0 {
+			firstToken = time.Since(start)
+		}
+	}
+	timed := StreamHandler{
+		OnContent: func(d string) {
+			mark()
+			if h.OnContent != nil {
+				h.OnContent(d)
+			}
+		},
+		OnReasoning: func(d string) {
+			mark()
+			if h.OnReasoning != nil {
+				h.OnReasoning(d)
+			}
+		},
+	}
+	out, err := readStream(resp.Body, timed)
+	if firstToken == 0 {
+		firstToken = time.Since(start) // tool calls only: the answer as a whole
+	}
+	out.Usage.FirstToken = math.Round(firstToken.Seconds()*100) / 100
 	if err != nil {
 		return out, err
 	}
@@ -488,6 +517,43 @@ func (p *OpenAIProvider) ContextSize(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("engine did not report a context size")
 	}
 	return props.DefaultGenerationSettings.NCtx, nil
+}
+
+func (p *OpenAIProvider) PinSlot(slot int) {
+	if slot < 0 {
+		p.slot = nil
+		return
+	}
+	p.slot = &slot
+}
+
+// SlotSave writes a slot's KV cache to a file in the engine's slot directory.
+func (p *OpenAIProvider) SlotSave(ctx context.Context, slot int, filename string) error {
+	return p.slotAction(ctx, slot, "save", filename)
+}
+
+// SlotRestore loads a slot's KV cache from a file saved with SlotSave.
+func (p *OpenAIProvider) SlotRestore(ctx context.Context, slot int, filename string) error {
+	return p.slotAction(ctx, slot, "restore", filename)
+}
+
+func (p *OpenAIProvider) slotAction(ctx context.Context, slot int, action, filename string) error {
+	body, _ := json.Marshal(map[string]string{"filename": filename})
+	url := fmt.Sprintf("%s/slots/%d?action=%s", p.rootURL(), slot, action)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return httpError("slot "+action, resp)
+	}
+	return nil
 }
 
 // Tokenize counts tokens with a llama.cpp server's own tokenizer.

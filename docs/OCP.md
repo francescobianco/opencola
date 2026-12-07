@@ -13,7 +13,12 @@ read lines can be a controller, including a shell script.
 ```bash
 opencola --ocp            # same endpoint selection as the TUI
 opencola --ocp --no-detect --cwd ~/project
+opencola --ocp --continue  # resume this directory's last task conversation
 ```
+
+With `--continue`, `readyok` carries `"resumed":{"messages":N,"cache_warm":bool}`.
+The task conversation is saved after every successful task, and the engine's
+KV cache on exit when the engine supports it.
 
 ## Conventions
 
@@ -117,7 +122,7 @@ Every job ends with exactly one `result`:
 | `ok`, `error` | Outcome. A cancelled job has `"error":"cancelled"`. |
 | `seconds` | Time of the model call, including any wait in the engine's queue. |
 | `wall_seconds` | Time from `started` to `result`. |
-| `usage` | Tokens by the engine's own count: `cached_tokens` came from the KV cache. `prefill_tok_s` and `decode_tok_s` are reported by llama.cpp. |
+| `usage` | Tokens by the engine's own count: `cached_tokens` came from the KV cache. `prefill_tok_s` and `decode_tok_s` are reported by llama.cpp. In task events, `ttft_s` is the time to the first streamed token. |
 | lane fields | `text` (task, infer, predict), `steps` (task), `answer` / `index` / `confidence` / `ranking` (oracle, decide), `confidence` (predict). |
 
 ### Task events

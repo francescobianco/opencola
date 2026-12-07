@@ -42,6 +42,18 @@ type Config struct {
 	SystemPrompt string
 	// NewProvider builds a provider for an endpoint URL (decision model).
 	NewProvider func(baseURL, model string) (provider.Provider, error)
+	// AfterTask runs after every successful task (saving the session).
+	AfterTask func()
+	// BeforeExit runs once before "bye" (saving the engine cache).
+	BeforeExit func()
+	// Resumed describes a conversation restored at startup, for readyok.
+	Resumed *Resumed
+}
+
+// Resumed reports a conversation restored with --continue.
+type Resumed struct {
+	Messages  int  `json:"messages"`
+	CacheWarm bool `json:"cache_warm"`
 }
 
 type Server struct {
@@ -88,14 +100,20 @@ func (s *Server) Serve(in io.Reader, out io.Writer) error {
 		}
 		if quit := s.handle(line); quit {
 			s.cancelAll()
-			s.wg.Wait()
-			s.send("bye", nil)
+			s.finish()
 			return nil
 		}
 	}
-	s.wg.Wait()
-	s.send("bye", nil)
+	s.finish()
 	return scanner.Err()
+}
+
+func (s *Server) finish() {
+	s.wg.Wait()
+	if s.cfg.BeforeExit != nil {
+		s.cfg.BeforeExit()
+	}
+	s.send("bye", nil)
 }
 
 // send writes one message: a keyword, optionally followed by a JSON payload.
@@ -185,6 +203,9 @@ func (s *Server) readyInfo() map[string]any {
 	}
 	if d := s.router.Decision(); d != nil {
 		info["decision"] = map[string]string{"provider": d.Name(), "model": d.ModelName()}
+	}
+	if s.cfg.Resumed != nil {
+		info["resumed"] = s.cfg.Resumed
 	}
 	return info
 }
@@ -422,6 +443,9 @@ func (s *Server) runTask(ctx context.Context, id, prompt string) (any, error) {
 		hooks.OnReasoning = func(d string) { event(map[string]any{"type": "reasoning_token", "text": d}) }
 	}
 	text, err := s.cfg.Agent.RunWithHooks(ctx, prompt, hooks)
+	if err == nil && s.cfg.AfterTask != nil {
+		s.cfg.AfterTask()
+	}
 	return taskResult{Text: text, Steps: steps}, err
 }
 

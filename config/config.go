@@ -50,6 +50,15 @@ func DefaultHistoryPath() string {
 	return filepath.Join(home, ".config", "opencola", "history")
 }
 
+// DefaultSessionDir holds one saved conversation per project directory.
+func DefaultSessionDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ".opencola-sessions"
+	}
+	return filepath.Join(home, ".config", "opencola", "sessions")
+}
+
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/francescobianco/opencola/agent"
@@ -10,10 +11,11 @@ import (
 
 // runOCPMode serves the OpenCola Control Protocol on stdin/stdout, so that
 // another program can drive OpenCola. Nothing else is written to stdout.
-func runOCPMode(detect bool) error {
+func runOCPMode(detect, resume bool) error {
 	setup := resolveEndpoint(detect)
 	ag := agent.New(nil, defaultTools())
 	ag.SetSystemPrompt(systemPrompt())
+	persist := newPersister()
 
 	cfg := ocp.Config{
 		Version:      version,
@@ -24,14 +26,36 @@ func runOCPMode(detect bool) error {
 	if setup.active != nil {
 		var main provider.Provider
 		main, local, ctxSize := openProvider(setup.active)
+		baseURL := normalizeProviderBaseURL(setup.active.Provider, setup.active.BaseURL)
 		ag.SetProvider(main)
+		if local {
+			persist.prepare(main, baseURL)
+		}
 		cfg.Main = main
 		cfg.Engine = ocp.Engine{
 			Provider: main.Name(),
 			Model:    main.ModelName(),
-			BaseURL:  normalizeProviderBaseURL(setup.active.Provider, setup.active.BaseURL),
+			BaseURL:  baseURL,
 			Ctx:      ctxSize,
 			Local:    local,
+		}
+		if resume {
+			if snap, warm, err := persist.resume(ag, main); err == nil {
+				cfg.Resumed = &ocp.Resumed{Messages: len(snap.Messages), CacheWarm: warm}
+			}
+		}
+		cfg.AfterTask = func() {
+			if err := persist.save(ag, main, baseURL, false); err != nil {
+				fmt.Fprintln(os.Stderr, "opencola: could not save the session:", err)
+			}
+		}
+		cfg.BeforeExit = func() {
+			if !local || len(ag.Messages()) == 0 {
+				return
+			}
+			if saved, err := persist.saveSlot(main); err == nil && saved {
+				_ = persist.save(ag, main, baseURL, true)
+			}
 		}
 	}
 	return ocp.New(cfg).Serve(os.Stdin, os.Stdout)

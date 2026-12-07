@@ -56,18 +56,15 @@ func Run() error {
 		})
 	}
 
-	if opts.continueS {
-		return fmt.Errorf("--continue is only available with --freebuff")
-	}
 	if opts.cwd != "" {
 		if err := os.Chdir(opts.cwd); err != nil {
 			return fmt.Errorf("--cwd: %w", err)
 		}
 	}
 	if opts.ocp {
-		return runOCPMode(!opts.noDetect)
+		return runOCPMode(!opts.noDetect, opts.continueS)
 	}
-	return runAgentMode(opts.prompt, !opts.noDetect)
+	return runAgentMode(opts.prompt, !opts.noDetect, opts.continueS)
 }
 
 func parseArgs(args []string) (runOptions, error) {
@@ -122,7 +119,7 @@ func printUsage() {
 	fmt.Println("  --no-detect     don't look for a local engine (llama.cpp, Ollama, LM Studio, vLLM)")
 	fmt.Println("  --ocp           speak the OpenCola Control Protocol on stdin/stdout (see docs/OCP.md)")
 	fmt.Println("  --freebuff      legacy: pilot the freebuff CLI in a pty instead of the native agent")
-	fmt.Println("  --continue      legacy: continue the last freebuff conversation (with --freebuff)")
+	fmt.Println("  --continue      resume this directory's last conversation (and engine cache, if saved)")
 	fmt.Println("  -h, --help      show this help")
 	fmt.Println("  -v, --version   print version")
 	fmt.Println()
@@ -203,6 +200,10 @@ type TUI struct {
 	midLine     bool           // the cursor is in the middle of streamed output
 	streamKind  int            // 0 none, 1 reasoning, 2 content
 	streamFresh bool           // drop leading newlines of the next output block
+	persist     *persister     // conversation and engine cache of this project
+	baseURL     string         // endpoint of the active provider
+	sessPrompt  int            // prompt tokens this session
+	sessCached  int            // of which reused from the engine cache
 	runCalls    int            // model calls in the current run
 	runTokens   int            // tokens generated in the current run
 	spinning    bool
@@ -269,7 +270,7 @@ func defaultTools() []tools.Tool {
 	}
 }
 
-func runAgentMode(initialPrompt string, detect bool) error {
+func runAgentMode(initialPrompt string, detect, resume bool) error {
 	fmt.Print("\033[2J\033[H")
 
 	setup := resolveEndpoint(detect)
@@ -288,6 +289,7 @@ func runAgentMode(initialPrompt string, detect bool) error {
 		spinnerDone: make(chan struct{}),
 	}
 
+	tui.persist = newPersister()
 	if setup.active != nil {
 		tui.connect(setup.active)
 	}
@@ -296,6 +298,9 @@ func runAgentMode(initialPrompt string, detect bool) error {
 	defer tui.input.SaveHistory(config.DefaultHistoryPath())
 
 	tui.renderInitialLayout(true)
+	if resume {
+		tui.resume()
+	}
 	tui.startSpinner()
 	defer tui.stopSpinner()
 
@@ -369,8 +374,10 @@ func runAgentMode(initialPrompt string, detect bool) error {
 		tui.renderEventLog(tui.usageSummary(time.Since(started)))
 		fmt.Println()
 		tui.renderStatusBar()
+		tui.saveSession(false)
 	}
 
+	tui.saveEngineCache()
 	return nil
 }
 
@@ -641,6 +648,10 @@ func (t *TUI) handleCommand(input string) bool {
 	case "/status":
 		if t.ag.IsConnected() {
 			fmt.Printf("Provider: %s  Model: %s%s\n", t.ag.ProviderName(), t.ag.ModelName(), t.engineStats())
+			if t.sessPrompt > 0 {
+				fmt.Printf("Session: %s prompt tokens, %s from the engine cache (%d%%)\n",
+					formatTokens(t.sessPrompt), formatTokens(t.sessCached), t.sessCached*100/t.sessPrompt)
+			}
 		} else {
 			fmt.Println("Not connected. Start a local engine or use /connect.")
 		}

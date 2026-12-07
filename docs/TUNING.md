@@ -7,6 +7,31 @@ given machine, model and engine configuration.
 
 ---
 
+## 2026-12-07: H2, first evidence (measured by the yoga-ai session)
+
+**Setup.** Same engine, `-np 1`, `--cache-ram 2048`, `/v1/chat/completions`
+at temperature 0. Measured by the yoga-ai session on the same machine,
+outside OpenCola.
+
+| Step | Prefill tokens |
+|---|---|
+| Conversation with a long system prompt | 6420 |
+| A short, unrelated request in between | 37 |
+| Turn 2 of the conversation | **26** |
+
+**Conclusion (provisional).** With one slot, a short request in between does
+**not** cost the agent its cache: llama.cpp's host-RAM prompt cache
+(`--cache-ram`) restores the conversation, and only the new tokens are
+processed. yogaco's logs show the same after side requests. This supports
+running oracles between task steps on a single slot.
+
+**Still to do.** Confirm with OpenCola's own flow (`tests/tools/ocp_h2.py`:
+a 10K-token tool-heavy turn, an oracle, then turn 2) once the server is free.
+Check whether the restore holds when the task's context is larger than the
+`--cache-ram` budget.
+
+---
+
 ## 2026-12-07: H1, one slot vs four slots
 
 **Setup.** As below. Compared `-np 1` with `-np 4 -kvu` (unified KV cache: each

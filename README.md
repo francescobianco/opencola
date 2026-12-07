@@ -48,7 +48,8 @@ When the agent and the model share a machine, the harness can:
 - **Stay private and offline.** Your code never leaves the machine and nothing
   is billed per token. It works on a plane.
 
-The full rationale is in [docs/MISSION.md](docs/MISSION.md). The design for slow
+The mission and every technical commitment behind it are declared in
+[MANIFEST.md](MANIFEST.md). The full rationale is in [docs/MISSION.md](docs/MISSION.md). The design for slow
 models is in [docs/ORACLE.md](docs/ORACLE.md), and the plan to get there is in
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -61,6 +62,7 @@ still carries the previous direction, a pilot for the Freebuff CLI. Today:
 |---|---|
 | Native agent loop (default) | Works. Streams answers and reasoning, uses the proper tool-call protocol and keeps a stable prompt prefix so the engine's KV cache is reused. |
 | Local engines | Works. llama.cpp, Ollama, LM Studio and vLLM are detected on their default ports. Any OpenAI-compatible server works over http or a unix socket. |
+| Cache-friendly context | Works. Stable prompt prefix with a project summary, append-only conversation, per-project sessions resumed with `--continue`, and the engine's KV cache saved and restored when llama.cpp runs with `--slot-save-path`. |
 | Engine readout | Works. The status bar shows context used against the engine's window, and decode speed. Each run ends with a summary of tokens, cache hits and prefill/decode speed. |
 | Tools: `read_file`, `write_file`, `exec` | Work. They are basic and not yet optimized for same-machine use. |
 | Freebuff pilot (`--freebuff`) | Legacy. Kept behind a flag and due to be retired. |
@@ -158,10 +160,10 @@ learned from watching OpenCola work is in [docs/TUNING.md](docs/TUNING.md).
 | Flag | Description |
 |---|---|
 | `--cwd <dir>` | Working directory (default: current directory) |
+| `--continue` | Resume this directory's last conversation, and the engine cache if one was saved |
 | `--no-detect` | Don't look for a local engine on the default ports |
 | `--ocp` | Speak the OpenCola Control Protocol on stdin/stdout |
 | `--freebuff` | Legacy: pilot the Freebuff CLI in a pty instead of the native agent |
-| `--continue` | Legacy: continue the last Freebuff conversation (only with `--freebuff`) |
 | `-h`, `--help` | Show help |
 | `-v`, `--version` | Print version |
 
@@ -174,7 +176,13 @@ is now the default.
 ~/.opencolarc                    .env-style endpoint config (OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_API_KEY)
 ~/.config/opencola/config.json   saved providers
 ~/.config/opencola/history       prompt history
+~/.config/opencola/sessions/     one saved conversation per project directory (for --continue)
 ```
+
+To resume warm, start llama.cpp with a slot directory:
+`llama-server ... --slot-save-path ~/.cache/llama-slots/`. OpenCola then saves
+the engine's KV cache when it exits and restores it on `--continue`, so the
+first prompt doesn't re-read the whole conversation.
 
 ## Project structure
 
@@ -183,6 +191,8 @@ main.go          entry point
 cmd/cli.go       arg parsing, mode dispatch, native agent TUI
 cmd/engines.go   local engine profiles and detection
 cmd/stream.go    streaming output, engine stats, connection helpers
+cmd/project.go   system prompt and project summary (stable prompt prefix)
+cmd/persist.go   session snapshots and engine KV-cache save/restore
 cmd/input.go     readline: history, tab completion, multi-line editing
 cmd/terminal.go  terminal size via ioctl
 cmd/pilot.go     legacy Freebuff pty pilot
@@ -192,7 +202,7 @@ agent/           agent loop and tool orchestration
 lanes/           inference lanes: infer, oracle, decide, predict; per-lane statistics
 ocp/             OpenCola Control Protocol server
 provider/        Provider interface and a small streaming OpenAI-compatible client (http or unix socket)
-session/         conversation history
+session/         conversation history and per-project snapshots
 tools/           read_file, write_file, exec
 config/          JSON and .env config loading
 tests/           tmux-based TUI tests, captures and fixtures

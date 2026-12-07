@@ -35,15 +35,20 @@ dependency, not by date.
 - [x] Own streaming client instead of an SDK, to read engine-specific fields
       (`reasoning_content`, llama.cpp `timings` and `cache_n`).
 
-## Phase 2: Cache-friendly context
+## Phase 2: Cache-friendly context (done)
 
-- [ ] Stable, byte-identical prompt prefix: system prompt, tool schemas and
-      project summary.
-- [ ] Append-only conversation layout. No rewriting of earlier turns.
-- [ ] KV-cache slot save/restore per project (llama.cpp slots). Reopening a
-      project resumes warm.
-- [ ] Metrics: prompt tokens processed and cached tokens reused per turn,
-      plus time to first token.
+- [x] Stable, byte-identical prompt prefix: system prompt with a project
+      summary (tracked files), computed once per process; tool schemas in a
+      fixed order.
+- [x] Append-only conversation layout, enforced by a test. Reasoning is not
+      kept; failed or cancelled runs are rolled back.
+- [x] Session snapshots per project directory; `--continue` resumes the
+      conversation byte for byte.
+- [x] KV-cache slot save/restore per project (llama.cpp `/slots`, needs
+      `--slot-save-path`): saved on exit, restored by `--continue`, with the
+      main lane pinned to its slot.
+- [x] Metrics: prompt tokens, cached tokens and time to first token per call;
+      session cache-hit rate in `/status`.
 
 ## Phase 2b: Control protocol and lanes (done)
 

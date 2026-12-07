@@ -11,19 +11,6 @@ import (
 	"github.com/francescobianco/opencola/provider"
 )
 
-// systemPrompt opens every conversation. It must stay byte-identical for the
-// whole session: it is the start of the prompt prefix the engine caches.
-func systemPrompt() string {
-	cwd, err := os.Getwd()
-	if err != nil {
-		cwd = "."
-	}
-	return "You are OpenCola, a coding agent running on the user's own machine, next to the model that powers you.\n" +
-		"Working directory: " + cwd + "\n" +
-		"Use the tools to inspect and change files and to run shell commands. " +
-		"Read only what you need, prefer small targeted changes, and keep answers short and concrete."
-}
-
 // openProvider builds the provider for p. For an engine on this machine it
 // also picks the loaded model when none is configured and reads the context
 // window.
@@ -55,7 +42,59 @@ func (t *TUI) connect(p *config.ProviderConfig) {
 	t.usage = provider.Usage{}
 	t.models = nil
 	t.modelsKey = ""
+	t.baseURL = normalizeProviderBaseURL(p.Provider, p.BaseURL)
 	t.ag.SetProvider(prov)
+	if t.persist != nil && local {
+		t.persist.prepare(prov, t.baseURL)
+	}
+}
+
+// resume puts back this directory's last conversation and, when possible,
+// the engine cache saved with it.
+func (t *TUI) resume() {
+	// Messages go above the prompt, which then moves to the bottom line.
+	defer t.input.SetPromptRow(t.contentBottomRow())
+	prov := t.ag.Provider()
+	if prov == nil {
+		t.renderEventLog("cannot resume: no model connected")
+		return
+	}
+	snap, warm, err := t.persist.resume(t.ag, prov)
+	if err != nil {
+		t.renderEventLog("no saved conversation for this directory")
+		return
+	}
+	state := "engine cache cold: the next prompt re-reads the conversation"
+	if warm {
+		state = "engine cache restored"
+	}
+	t.renderEventLog(fmt.Sprintf("resumed %d messages from %s (%s)", len(snap.Messages), snap.SavedAt.Format("2006-01-02 15:04"), state))
+}
+
+func (t *TUI) saveSession(slotSaved bool) {
+	if t.persist == nil {
+		return
+	}
+	if err := t.persist.save(t.ag, t.ag.Provider(), t.baseURL, slotSaved); err != nil {
+		fmt.Fprintf(os.Stderr, "could not save the session: %v\n", err)
+	}
+}
+
+// saveEngineCache asks a local engine to save its KV cache for this
+// conversation, so that --continue resumes warm.
+func (t *TUI) saveEngineCache() {
+	prov := t.ag.Provider()
+	if t.persist == nil || !t.activeLocal || prov == nil || len(t.ag.Messages()) == 0 {
+		return
+	}
+	saved, err := t.persist.saveSlot(prov)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "could not save the engine cache: %v\n", err)
+	}
+	if saved {
+		t.saveSession(true)
+		fmt.Println("Engine cache saved: opencola --continue resumes warm.")
+	}
 }
 
 // connectLocal checks that a local engine answers, connects to it and makes it
@@ -136,6 +175,8 @@ func (t *TUI) endStreamLine() {
 
 func (t *TUI) recordUsage(u provider.Usage) {
 	t.usage = u
+	t.sessPrompt += u.PromptTokens
+	t.sessCached += u.CachedTokens
 	t.runCalls++
 	t.runTokens += u.CompletionTokens
 	t.renderStatusBar()
@@ -177,6 +218,9 @@ func (t *TUI) usageSummary(elapsed time.Duration) string {
 		if u.CachedTokens > 0 {
 			s += fmt.Sprintf(" (%s cached)", formatTokens(u.CachedTokens))
 		}
+	}
+	if u.FirstToken > 0 {
+		s += fmt.Sprintf(" · first token %.1fs", u.FirstToken)
 	}
 	if u.PromptPerSecond > 0 {
 		s += fmt.Sprintf(" · prefill %.0f tok/s", u.PromptPerSecond)

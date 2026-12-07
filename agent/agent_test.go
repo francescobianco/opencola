@@ -121,3 +121,31 @@ func TestFailedRunIsRolledBack(t *testing.T) {
 		t.Fatalf("session after failed run: %+v", msgs)
 	}
 }
+
+// The conversation only grows: every model call's messages start with the
+// previous call's messages, byte for byte. This is what lets the engine
+// reuse its KV cache across turns.
+func TestConversationIsAppendOnly(t *testing.T) {
+	p := &scriptedProvider{responses: []provider.Response{
+		{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "a", Arguments: "{}"}}},
+		{Content: "first"},
+		{Content: "second"},
+	}}
+	ag := New(p, []tools.Tool{echoTool{"a"}})
+	ag.SetSystemPrompt("sys")
+	ag.Run(context.Background(), "one")
+	ag.Run(context.Background(), "two")
+
+	for i := 1; i < len(p.calls); i++ {
+		prev, cur := p.calls[i-1], p.calls[i]
+		if len(cur) <= len(prev) {
+			t.Fatalf("call %d did not grow", i)
+		}
+		for j := range prev {
+			a, b := prev[j], cur[j]
+			if a.Role != b.Role || a.Content != b.Content || a.ToolCallID != b.ToolCallID || len(a.ToolCalls) != len(b.ToolCalls) {
+				t.Fatalf("call %d rewrote message %d: %+v -> %+v", i, j, a, b)
+			}
+		}
+	}
+}

@@ -29,9 +29,10 @@ type ToolDefinition struct {
 type Usage struct {
 	PromptTokens       int     `json:"prompt_tokens"`
 	CompletionTokens   int     `json:"completion_tokens"`
-	CachedTokens       int     `json:"cached_tokens"` // prompt tokens reused from the KV cache
-	PromptPerSecond    float64 `json:"prefill_tok_s"` // prefill speed
-	PredictedPerSecond float64 `json:"decode_tok_s"`  // decode speed
+	CachedTokens       int     `json:"cached_tokens"`    // prompt tokens reused from the KV cache
+	PromptPerSecond    float64 `json:"prefill_tok_s"`    // prefill speed
+	PredictedPerSecond float64 `json:"decode_tok_s"`     // decode speed
+	FirstToken         float64 `json:"ttft_s,omitempty"` // seconds to the first streamed token
 }
 
 type Response struct {
@@ -115,4 +116,16 @@ type Tunable interface {
 	// SetSampling sets the temperature (nil: engine default) and whether
 	// reasoning models may think before answering.
 	SetSampling(temperature *float64, thinking bool)
+}
+
+// SlotStore is implemented by providers whose engine can save a slot's KV
+// cache to disk and load it back (llama.cpp started with --slot-save-path).
+// Filenames are plain names inside the engine's slot directory.
+type SlotStore interface {
+	SlotSave(ctx context.Context, slot int, filename string) error
+	SlotRestore(ctx context.Context, slot int, filename string) error
+	// PinSlot sends every chat request to the given slot; -1 lets the engine
+	// choose. A restored cache is only useful if the next request lands on
+	// the slot it was restored into.
+	PinSlot(slot int)
 }
