@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/francescobianco/opencola/lanes"
+	"github.com/francescobianco/opencola/provider"
 )
 
 // The control channel lets humans and agents attach to a running quest: they
@@ -211,7 +212,7 @@ func (c *control) reply(from, text string) {
 	c.chatMu.Lock()
 	defer c.chatMu.Unlock()
 	r := c.r
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(provider.WithLane(context.Background(), "chat"), 30*time.Minute)
 	defer cancel()
 	res, err := r.Router.Infer(ctx, lanes.InferRequest{
 		System:    "You are the agent working on an endless quest. An operator is talking to you while you work. Answer in the operator's language, in at most 4 short sentences: plain prose, no code, no lists. Their messages also guide your next cycle, so if they ask for a change, say how you will apply it.",

@@ -12,6 +12,8 @@ import (
 
 	"github.com/francescobianco/opencola/agent"
 	"github.com/francescobianco/opencola/lanes"
+	"github.com/francescobianco/opencola/llmq"
+	"github.com/francescobianco/opencola/provider"
 	"github.com/francescobianco/opencola/quest"
 )
 
@@ -239,8 +241,19 @@ func runQuest(workspace string, opts questOptions) error {
 	if setup.active == nil {
 		return fmt.Errorf("no model endpoint: start a local engine or set OPENAI_BASE_URL in ~/.opencolarc")
 	}
-	main, _, _ := openProvider(setup.active)
-	fmt.Printf("model: %s · %s\n", main.Name(), main.ModelName())
+	engine, _, _ := openProvider(setup.active)
+	fmt.Printf("model: %s · %s\n", engine.Name(), engine.ModelName())
+	// Every model call takes its turn in the machine-wide queue of this
+	// engine, shared with the other quests, and reports its progress there.
+	var main provider.Provider = engine
+	baseURL := normalizeProviderBaseURL(setup.active.Provider, setup.active.BaseURL)
+	slots := max(engineSlots(baseURL), 1)
+	if gate, err := llmq.New(engine, baseURL, slots, q.Name, workspace); err != nil {
+		fmt.Printf("shared queue unavailable: %v\n", err)
+	} else {
+		main = gate
+		fmt.Printf("queue: %d slot(s), shared with the other quests on this engine\n", slots)
+	}
 
 	runner := &quest.Runner{
 		Quest: q,

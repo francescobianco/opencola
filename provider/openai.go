@@ -147,7 +147,8 @@ type chatRequest struct {
 	Logprobs           bool           `json:"logprobs,omitempty"`
 	TopLogprobs        int            `json:"top_logprobs,omitempty"`
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
-	IDSlot             *int           `json:"id_slot,omitempty"` // llama.cpp
+	IDSlot             *int           `json:"id_slot,omitempty"`         // llama.cpp
+	ReturnProgress     bool           `json:"return_progress,omitempty"` // llama.cpp: stream prefill progress
 }
 
 type wireLogprob struct {
@@ -205,9 +206,10 @@ type streamChunk struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage   *wireUsage   `json:"usage"`
-	Timings *wireTimings `json:"timings"`
-	Error   *struct {
+	Usage          *wireUsage      `json:"usage"`
+	Timings        *wireTimings    `json:"timings"`
+	PromptProgress *PromptProgress `json:"prompt_progress"`
+	Error          *struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }
@@ -238,6 +240,9 @@ func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []T
 		StreamOptions: &streamOptions{IncludeUsage: true},
 		Temperature:   p.temperature,
 		IDSlot:        p.slot,
+	}
+	if (p.name == "llama.cpp" || p.name == "local") && h.OnProgress != nil {
+		req.ReturnProgress = true
 	}
 	if p.noThinking {
 		req.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
@@ -278,6 +283,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []T
 				h.OnReasoning(d)
 			}
 		},
+		OnProgress: h.OnProgress,
 	}
 	out, err := readStream(resp.Body, timed)
 	if firstToken == 0 {
@@ -412,6 +418,9 @@ func readStream(r io.Reader, h StreamHandler) (Response, error) {
 		}
 		if chunk.Error != nil {
 			return out, fmt.Errorf("engine error: %s", chunk.Error.Message)
+		}
+		if chunk.PromptProgress != nil && h.OnProgress != nil {
+			h.OnProgress(*chunk.PromptProgress)
 		}
 
 		for _, choice := range chunk.Choices {

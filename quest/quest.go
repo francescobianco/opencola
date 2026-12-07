@@ -47,6 +47,7 @@ type State struct {
 	Paused       bool      `json:"paused,omitempty"`
 	Clients      int       `json:"clients,omitempty"`  // attached operators
 	Activity     string    `json:"activity,omitempty"` // what the quest is doing now
+	ActivityAt   time.Time `json:"activity_at,omitempty"`
 	CycleStarted time.Time `json:"cycle_started,omitempty"`
 	Control      string    `json:"control,omitempty"` // control socket path
 

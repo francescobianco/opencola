@@ -48,6 +48,30 @@ type Response struct {
 type StreamHandler struct {
 	OnContent   func(delta string)
 	OnReasoning func(delta string)
+	// OnProgress reports prompt processing (prefill) progress, when the
+	// engine streams it (llama.cpp with return_progress).
+	OnProgress func(p PromptProgress)
+}
+
+// PromptProgress is the engine's prefill progress for one request.
+type PromptProgress struct {
+	Total     int `json:"total"`
+	Cached    int `json:"cache"`
+	Processed int `json:"processed"`
+}
+
+type laneKey struct{}
+
+// WithLane tags a context with the lane a model call belongs to (task,
+// infer, oracle, decide, predict, chat), for queueing and monitoring.
+func WithLane(ctx context.Context, lane string) context.Context {
+	return context.WithValue(ctx, laneKey{}, lane)
+}
+
+// LaneFrom returns the lane a context was tagged with, or "".
+func LaneFrom(ctx context.Context) string {
+	lane, _ := ctx.Value(laneKey{}).(string)
+	return lane
 }
 
 type ModelInfo struct {

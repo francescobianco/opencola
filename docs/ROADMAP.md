@@ -78,6 +78,9 @@ capable coding agent while the rest is built.
       agents; chat, standing direction, pause/resume; `opencola panel` on 9903.
 - [x] Git-native quests: mission branch, commit and push per cycle,
       `QUEST.md` as the mission.
+- [x] Shared queue for the local model (`llmq`): machine-wide, per engine,
+      slot-aware, lane priorities; live progress in the panel.
+- [ ] Join the queue from the TUI and OCP sessions too.
 - [ ] Thread selection: an oracle chooses between continuing and switching
       to another open thread from the notes.
 

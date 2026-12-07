@@ -184,11 +184,47 @@ opencola panel                        # http://127.0.0.1:9903
 opencola panel --listen 0.0.0.0:9903  # reachable from the LAN
 ```
 
-A single read-only page lists every quest on the machine: running, paused or
-stopped, what it is doing right now, cycles, progress rate, tokens, the latest
-cycle reports, the notes and a link to the full journal. It refreshes every
-5 seconds. Quests register in `~/.config/opencola/quests.json` when they are
+A single read-only page lists every quest on the machine. It always shows
+something fresh, even on a model that takes minutes per call:
+
+- **Engine card.** The model, its slots, and what each slot is doing, read
+  directly from llama.cpp's `/slots` (tokens decoded so far). Then every
+  OpenCola call running or waiting in the shared queue.
+- **Live line per quest.** One of:
+  - `queued #n`: the call is waiting for the model, and for how long;
+  - `prefill`: new prompt tokens processed out of the total, with a
+    progress bar (llama.cpp `return_progress`), and the cached part;
+  - `generating`: tokens so far, tok/s, time since the last token.
+
+  Then what the quest is doing (tool, bookkeeping) and for how long, and how
+  long the cycle has been running.
+- **Running totals.** Model calls, prompt, cached and generated tokens, and
+  model time grow after every model call, not only at the end of a cycle.
+- **History.** Cycles, progress rate, branch, commits, last push, the latest
+  cycle reports, the notes and the full journal.
+
+The page polls every 2 seconds and recomputes elapsed times every second. A
+call that has not reported for more than 10 seconds is flagged. Quests register in `~/.config/opencola/quests.json` when they are
 created or started. The panel only reads: steering happens through `attach`.
+
+## Several quests, one model: the shared queue
+
+A local model is one resource. Every model call of a quest takes a place in
+a machine-wide queue for its engine, under `~/.config/opencola/queue/`. As
+many calls run at once as the engine has slots (`total_slots` from `/props`);
+the others wait.
+
+- **Priorities.** Operator chat first, then oracles and decisions, then
+  inference (notes), then task steps. At equal priority, calls run in
+  arrival order, so quests on the same engine take turns step by step.
+- **Robust.** Slots are held with `flock`, so a crashed quest frees its slot
+  at once; tickets of dead processes are discarded.
+- **Visible.** Each ticket carries its live progress, which the panel shows.
+
+Start as many quests as you like on one engine: they coordinate on their
+own. With `-np 1`, taking turns step by step costs prefill when the engine
+switches between conversations; llama.cpp's `--cache-ram` keeps that small
+(see [TUNING.md](TUNING.md), H2).
 
 ## Tips
 

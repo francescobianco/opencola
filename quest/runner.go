@@ -84,7 +84,7 @@ func (r *Runner) updateLive(change func(*State)) {
 }
 
 func (r *Runner) activity(text string) {
-	r.updateLive(func(s *State) { s.Activity = text })
+	r.updateLive(func(s *State) { s.Activity, s.ActivityAt = text, time.Now() })
 	r.ctl.broadcast(Event{"type": "activity", "text": text})
 }
 
@@ -394,6 +394,13 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 			cs.cached += resp.Usage.CachedTokens
 			cs.generated += resp.Usage.CompletionTokens
 			r.Router.Stats.Record(lanes.Task, resp.Usage, secs, nil)
+			r.updateLive(func(s *State) { // running totals, visible before the cycle ends
+				s.ModelCalls++
+				s.PromptTokens += resp.Usage.PromptTokens
+				s.CachedTokens += resp.Usage.CachedTokens
+				s.GeneratedTokens += resp.Usage.CompletionTokens
+				s.Seconds += secs
+			})
 			r.activity(fmt.Sprintf("cycle %d: step %d done (%.0fs)", n, step, secs))
 		},
 		OnToolCall: func(step int, call provider.ToolCall) {
@@ -407,11 +414,6 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 	addCycle := func(s *State) {
 		s.Cycles = n
 		s.LastCycle = time.Now()
-		s.Seconds += elapsed.Seconds()
-		s.ModelCalls += cs.calls
-		s.PromptTokens += cs.prompt
-		s.CachedTokens += cs.cached
-		s.GeneratedTokens += cs.generated
 	}
 	if runErr != nil {
 		r.updateLive(func(s *State) { addCycle(s); s.Failures++ })

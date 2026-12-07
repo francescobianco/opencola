@@ -134,6 +134,9 @@ func (r *Router) complete(ctx context.Context, lane string, target Target, req p
 	if err != nil {
 		return provider.CompletionResult{}, Meta{}, err
 	}
+	if provider.LaneFrom(ctx) == "" {
+		ctx = provider.WithLane(ctx, lane)
+	}
 	res, err := c.Complete(ctx, req)
 	r.Stats.Record(lane, res.Usage, res.Duration, err)
 	u := res.Usage
