@@ -292,7 +292,9 @@ func runAgentMode(initialPrompt string, detect, resume bool) error {
 
 	setup := resolveEndpoint(detect)
 	ag := agent.New(nil, defaultTools())
-	ag.SetSystemPrompt(systemPrompt())
+	// The system prompt (environment card, project files) is computed in the
+	// background and set at the first prompt: startup stays instant.
+	go systemPrompt()
 
 	tui := &TUI{
 		ag:          ag,
@@ -371,6 +373,9 @@ func runAgentMode(initialPrompt string, detect, resume bool) error {
 		tui.enableSpinner()
 		tui.beginRun()
 		started := time.Now()
+		if len(tui.ag.Messages()) == 0 {
+			tui.ag.SetSystemPrompt(systemPrompt())
+		}
 		rec := tui.transcriptWriter()
 		output, err := tui.ag.RunWithHooks(tui.ctx, line, rec.Hooks(line, agent.RunHooks{
 			OnLog:       tui.renderEventLog,

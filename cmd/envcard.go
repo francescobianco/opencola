@@ -86,7 +86,7 @@ func probeEnvironment() envCard {
 // toolVersion runs the tool's version flag briefly and keeps a version
 // number from the first line.
 func toolVersion(path, name string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	arg := "--version"
 	switch name {
