@@ -68,6 +68,16 @@ capable coding agent while the rest is built.
       dump, per-lane statistics.
 - [x] Tuning journal: [TUNING.md](TUNING.md).
 
+## Phase 2c: Quests (done)
+
+- [x] `opencola quest`: endless objectives worked on in fresh, compact
+      cycles; `DONE` / `RESULT` / `NEXT` reports; progress oracle; notes
+      rewritten by the model; journal, statistics, optional commit per cycle.
+      See [QUEST.md](QUEST.md).
+- [ ] Quests over OCP, supervised by a stronger agent.
+- [ ] Thread selection: an oracle chooses between continuing and switching
+      to another open thread from the notes.
+
 ## Phase 3: Oracle mode and parallel lanes
 
 Design: [ORACLE.md](ORACLE.md).

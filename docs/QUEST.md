@@ -1,0 +1,121 @@
+# Quests: endless work, pushed forward
+
+Some objectives have no finish line: "build a Prolog-based LLM", "make this
+codebase twice as fast", "explore what a 3B model can do with formal proofs".
+They can't be completed, only advanced. With a model on your own machine,
+advancing them costs nothing but time, and the machine can keep working while
+you do something else.
+
+A **quest** is OpenCola's mode for this kind of work. It never ends. What you
+get is not a final answer but the work moving forward, which you can watch:
+what the model tried, what came out of it, where it's heading next.
+
+```bash
+opencola quest prolog-llm "build a version of an LLM based on Prolog"
+tail -f .opencola/quests/prolog-llm/journal.md      # in another terminal
+opencola quest status prolog-llm
+opencola quest stop prolog-llm                       # pause after the current cycle
+opencola quest prolog-llm                            # resume, days later
+```
+
+## How a quest works
+
+A quest runs in **cycles**. Each cycle:
+
+1. **Starts a fresh agent session** with a compact brief:
+   - the objective;
+   - the quest's **notes** (its memory, at most about 1500 characters);
+   - the last three journal entries.
+
+   The context stays small however long the quest runs, which matters for
+   local models with 4K–8K windows. The system prompt is the same in every
+   cycle, so the engine keeps it cached.
+2. **Does one concrete increment** with the usual tools: write or improve
+   code, run it, test an idea, record a finding. The cycle is capped at 25
+   model calls by default.
+3. **Reports** with three lines: `DONE`, `RESULT`, `NEXT`.
+4. **Asks a one-token oracle**: "did this cycle produce concrete progress?"
+   The answer and its confidence give the quest a progress rate. Cycles that
+   only planned or failed don't count as progress.
+5. **Rewrites the notes**: the model folds the cycle into the quest's memory,
+   keeping state, decisions, what works, open threads and next ideas.
+6. **Appends a journal entry** and updates the statistics. With `--commit`,
+   it also commits the workspace, so `git log` becomes a timeline of the
+   quest.
+
+Then it rests (`--pause`) and starts the next cycle, until you stop it.
+
+## Files
+
+Everything lives in the workspace, under `.opencola/quests/<name>/`:
+
+| File | Content |
+|---|---|
+| `journal.md` | one entry per cycle: done, result, next, progress verdict, files changed, tokens. Made for `tail -f`. |
+| `notes.md` | the quest's memory, rewritten by the model after every cycle |
+| `state.json` | cycles, progress count, failures, tokens, model time, the pid while running |
+| `quest.json` | name, objective, creation time |
+
+A journal entry looks like this:
+
+```markdown
+## Cycle 12 · 2026-12-08 03:14 (2m41s)
+
+**Done:** added a bigram table as Prolog facts and a predicate that samples the next token
+
+**Result:** generates 20-token sequences from a toy corpus; output is grammatical but repetitive
+
+**Next:** add temperature through weighted random choice over successors
+
+Progress: yes (0.94) · files: kb/bigrams.pl, src/sample.pl · 9 model calls · 41210 prompt tokens (36880 cached) · 1104 generated
+```
+
+## Commands and flags
+
+```
+opencola quest <name> "<objective>"   start a new quest and run it
+opencola quest <name>                 resume it
+opencola quest list                   quests of this directory
+opencola quest status <name>          progress, statistics, notes
+opencola quest stop <name>            pause after the current cycle
+
+--cwd <dir>     workspace (default: current directory)
+--steps <n>     model calls per cycle (default 25)
+--pause <dur>   rest between cycles: 30s, 5m, 1h (default 0)
+--cycles <n>    stop after n cycles in this run (default: never)
+--commit        git commit after each cycle that changed files
+--no-detect     don't look for a local engine
+```
+
+Ctrl-C pauses after the current cycle. Press it again to stop at once. Inside
+the TUI, `/quest` lists the quests of the current directory.
+
+To keep a quest running after you close the terminal, run it under `tmux`,
+`nohup` or a systemd user unit:
+
+```bash
+systemd-run --user --unit=quest-prolog --collect \
+  -p WorkingDirectory=$PWD opencola quest prolog-llm
+```
+
+## Tips
+
+- **Give it a workspace of its own.** A quest writes files and runs
+  commands. A dedicated directory, ideally a git repository with `--commit`,
+  keeps its work separate and reviewable.
+- **Write the objective as a direction, not a task.** "Build a Prolog-based
+  LLM, starting from n-gram models expressed as facts" gives the first
+  cycles somewhere to start.
+- **Read the notes.** They are what the model believes about the state of
+  the work. If they drift, edit `notes.md` by hand: the next cycle reads
+  your version.
+- **Watch the progress rate.** A falling rate means the quest is stuck, for
+  example looping on the same failure. That is the time to step in.
+
+## Planned
+
+- Quests driven and observed through [OCP](OCP.md), so a stronger agent can
+  supervise a long-running quest and adjust it.
+- Smarter cycles: an oracle that decides between continuing the current
+  thread and switching to another open thread from the notes.
+- Running between the main lane's turns, using idle engine time.

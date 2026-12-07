@@ -199,7 +199,27 @@ llama.cpp's host-RAM prompt cache, a short request in between does not cost
 the main lane its cache (first evidence: 26 tokens re-processed instead of
 6420).
 
-## 8. OCP: control by a stronger agent
+## 8. Quests: work that never ends
+
+Some objectives can only be advanced, never finished. OpenCola commits to
+working on them nonstop with a local model, and to making the progress
+visible (implemented, [docs/QUEST.md](docs/QUEST.md)):
+
+- **Fresh, compact cycles.** Each cycle starts a new session with the
+  objective, the quest's notes (about 1500 characters) and the last three
+  journal entries. The context never grows with the quest's age.
+- **One concrete increment per cycle**, ending with a `DONE` / `RESULT` /
+  `NEXT` report.
+- **A one-token progress oracle** judges each cycle. The progress rate shows
+  when a quest is stuck.
+- **Memory maintained by the model**: the notes are rewritten after every
+  cycle and can be edited by hand.
+- **A journal for watching**: one entry per cycle with files changed and
+  tokens, optional git commit per cycle, statistics in `state.json`.
+- **Ctrl-C** pauses after the current cycle; `quest stop` pauses from another
+  terminal; running the quest again resumes it.
+
+## 9. OCP: control by a stronger agent
 
 `opencola --ocp` speaks the **OpenCola Control Protocol** on stdin/stdout, in
 the spirit of UCI for chess engines. It is a plain line protocol, not MCP:
@@ -219,7 +239,7 @@ numbers, forms hypotheses, changes options or code, and measures again. The
 results go to [docs/TUNING.md](docs/TUNING.md). Specification:
 [docs/OCP.md](docs/OCP.md). (Implemented.)
 
-## 9. Measurement
+## 10. Measurement
 
 Every model call reports, by the engine's own count:
 
@@ -238,7 +258,7 @@ Benchmarks are scripts that drive OpenCola through OCP:
 finding is recorded with its setup in [docs/TUNING.md](docs/TUNING.md),
 newest first.
 
-## 10. What OpenCola is not
+## 11. What OpenCola is not
 
 - **Not a cloud client first.** Remote providers work through the same
   client, but no design decision is made for them.
@@ -251,7 +271,7 @@ newest first.
   filesystem-native tools, automatic oracles inside the agent loop, context
   packs, hardware awareness and engine lifecycle.
 
-## 11. Reference
+## 12. Reference
 
 ```
 opencola [prompt]              TUI on the detected engine
@@ -259,12 +279,14 @@ opencola --continue            resume this directory's conversation (and engine 
 opencola --cwd <dir>           work in <dir>
 opencola --no-detect           skip local engine detection
 opencola --ocp                 OpenCola Control Protocol on stdin/stdout
+opencola quest <name> ["obj"]  endless quest, cycle after cycle (list, status, stop)
 opencola --freebuff            legacy Freebuff pilot (to be removed)
 
 ~/.opencolarc                    OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_API_KEY
 ~/.config/opencola/config.json   saved remote providers
 ~/.config/opencola/sessions/     one conversation per project directory
 ~/.config/opencola/history       prompt history
+<workspace>/.opencola/quests/    quests: journal, notes, state
 ```
 
 OpenCola is MIT licensed. By Francesco Bianco.

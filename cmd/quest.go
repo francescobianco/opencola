@@ -1,0 +1,263 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/francescobianco/opencola/agent"
+	"github.com/francescobianco/opencola/lanes"
+	"github.com/francescobianco/opencola/quest"
+)
+
+const questUsage = `Usage:
+  opencola quest <name> "<objective>"   start a new quest and run it
+  opencola quest <name>                 resume a quest
+  opencola quest list                   list the quests of this directory
+  opencola quest status <name>          show a quest's progress
+  opencola quest stop <name>            pause a running quest after its current cycle
+
+A quest is open-ended work that is never finished, only pushed forward: each
+cycle starts a fresh session, does one concrete increment, reports it, and
+appends it to .opencola/quests/<name>/journal.md. Watch it with
+  tail -f .opencola/quests/<name>/journal.md
+
+Flags (running):
+  --cwd <dir>       workspace (default: current directory)
+  --steps <n>       model calls per cycle (default 25)
+  --pause <dur>     rest between cycles, e.g. 30s, 5m (default 0)
+  --cycles <n>      stop after n cycles in this run (default: never)
+  --commit          git commit the workspace after each cycle that changed files
+  --no-detect       don't look for a local engine
+
+Ctrl-C pauses after the current cycle; press it again to stop at once.`
+
+type questOptions struct {
+	name, objective string
+	steps, cycles   int
+	pause           time.Duration
+	commit          bool
+	detect          bool
+}
+
+func runQuestCommand(args []string) error {
+	opts := questOptions{detect: true}
+	var positional []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		next := func() (string, error) {
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s requires a value", a)
+			}
+			i++
+			return args[i], nil
+		}
+		switch a {
+		case "-h", "--help":
+			fmt.Println(questUsage)
+			return nil
+		case "--cwd":
+			v, err := next()
+			if err != nil {
+				return err
+			}
+			if err := os.Chdir(v); err != nil {
+				return fmt.Errorf("--cwd: %w", err)
+			}
+		case "--steps", "--cycles":
+			v, err := next()
+			if err != nil {
+				return err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				return fmt.Errorf("%s expects a positive number", a)
+			}
+			if a == "--steps" {
+				opts.steps = n
+			} else {
+				opts.cycles = n
+			}
+		case "--pause":
+			v, err := next()
+			if err != nil {
+				return err
+			}
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				return fmt.Errorf("--pause: %w", err)
+			}
+			opts.pause = d
+		case "--commit":
+			opts.commit = true
+		case "--no-detect":
+			opts.detect = false
+		default:
+			if strings.HasPrefix(a, "-") {
+				return fmt.Errorf("unknown flag: %s", a)
+			}
+			positional = append(positional, a)
+		}
+	}
+
+	workspace, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	if len(positional) == 0 {
+		fmt.Println(questUsage)
+		return nil
+	}
+	switch positional[0] {
+	case "list":
+		return questList(workspace)
+	case "status", "stop":
+		if len(positional) < 2 {
+			return fmt.Errorf("quest %s needs a quest name", positional[0])
+		}
+		q, err := quest.Load(workspace, positional[1])
+		if err != nil {
+			return err
+		}
+		if positional[0] == "stop" {
+			if !q.State().Running() {
+				fmt.Printf("quest %s is not running\n", q.Name)
+				return nil
+			}
+			if err := q.RequestStop(); err != nil {
+				return err
+			}
+			fmt.Printf("quest %s will pause after its current cycle\n", q.Name)
+			return nil
+		}
+		printQuestStatus(q)
+		return nil
+	}
+
+	opts.name = positional[0]
+	if len(positional) > 1 {
+		opts.objective = strings.Join(positional[1:], " ")
+	}
+	return runQuest(workspace, opts)
+}
+
+func runQuest(workspace string, opts questOptions) error {
+	q, err := quest.Load(workspace, opts.name)
+	switch {
+	case err != nil && opts.objective == "":
+		return fmt.Errorf("no quest %q here: give it an objective to start it", opts.name)
+	case err != nil:
+		if q, err = quest.Create(workspace, opts.name, opts.objective); err != nil {
+			return err
+		}
+	case opts.objective != "" && opts.objective != q.Objective:
+		return fmt.Errorf("quest %q already exists with another objective; resume it with: opencola quest %s", q.Name, q.Name)
+	}
+	if q.State().Running() {
+		return fmt.Errorf("quest %s is already running (pid %d)", q.Name, q.State().PID)
+	}
+
+	setup := resolveEndpoint(opts.detect)
+	if setup.active == nil {
+		return fmt.Errorf("no model endpoint: start a local engine or set OPENAI_BASE_URL in ~/.opencolarc")
+	}
+	main, _, _ := openProvider(setup.active)
+	fmt.Printf("model: %s · %s\n", main.Name(), main.ModelName())
+
+	runner := &quest.Runner{
+		Quest: q,
+		NewAgent: func() *agent.Agent {
+			ag := agent.New(main, defaultTools())
+			ag.SetSystemPrompt(systemPrompt())
+			return ag
+		},
+		Router:    lanes.NewRouter(main),
+		Out:       os.Stdout,
+		MaxSteps:  opts.steps,
+		Pause:     opts.pause,
+		MaxCycles: opts.cycles,
+		Commit:    opts.commit,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopAfterCycle := make(chan struct{})
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	go func() {
+		<-signals
+		fmt.Println("\nfinishing the current cycle; Ctrl-C again to stop at once")
+		close(stopAfterCycle)
+		<-signals
+		cancel()
+	}()
+
+	err = runner.Run(ctx, stopAfterCycle)
+	printQuestStatus(q)
+	return err
+}
+
+func questList(workspace string) error {
+	quests := quest.List(workspace)
+	if len(quests) == 0 {
+		fmt.Println("no quests in this directory. Start one with: opencola quest <name> \"<objective>\"")
+		return nil
+	}
+	for _, q := range quests {
+		st := q.State()
+		state := "paused"
+		if st.Running() {
+			state = "running"
+		}
+		fmt.Printf("%-24s %-8s %4d cycles  %s\n", q.Name, state, st.Cycles, compactText(q.Objective, 60))
+	}
+	return nil
+}
+
+func printQuestStatus(q *quest.Quest) {
+	st := q.State()
+	state := "paused"
+	if st.Running() {
+		state = fmt.Sprintf("running (pid %d)", st.PID)
+	}
+	fmt.Printf("\nquest:     %s · %s\n", q.Name, state)
+	fmt.Printf("objective: %s\n", q.Objective)
+	if st.Cycles == 0 {
+		fmt.Printf("no cycles yet\njournal:   %s\n", q.JournalPath())
+		return
+	}
+	rate := 100 * st.Progress / st.Cycles
+	fmt.Printf("cycles:    %d (%d judged as progress, %d%%; %d failed)\n", st.Cycles, st.Progress, rate, st.Failures)
+	fmt.Printf("work:      %s of model time · %d calls · %s prompt tokens (%s cached) · %s generated\n",
+		(time.Duration(st.Seconds) * time.Second).String(), st.ModelCalls,
+		formatTokens(st.PromptTokens), formatTokens(st.CachedTokens), formatTokens(st.GeneratedTokens))
+	if !st.LastCycle.IsZero() {
+		fmt.Printf("last:      %s ago · %s\n", time.Since(st.LastCycle).Round(time.Second), compactText(st.LastDone, 120))
+	}
+	if notes := q.Notes(); notes != "" {
+		fmt.Printf("notes:\n  %s\n", strings.ReplaceAll(compactLines(notes, 12), "\n", "\n  "))
+	}
+	fmt.Printf("journal:   %s\n", q.JournalPath())
+}
+
+func compactText(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > n {
+		return s[:n-1] + "…"
+	}
+	return s
+}
+
+func compactLines(s string, n int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	if len(lines) > n {
+		lines = append(lines[:n], "…")
+	}
+	return strings.Join(lines, "\n")
+}

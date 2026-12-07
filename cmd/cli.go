@@ -34,6 +34,9 @@ type runOptions struct {
 // against an OpenAI-compatible endpoint (ideally a model running on this same
 // machine). The legacy freebuff pty pilot is still available with --freebuff.
 func Run() error {
+	if len(os.Args) > 1 && os.Args[1] == "quest" {
+		return runQuestCommand(os.Args[2:])
+	}
 	opts, err := parseArgs(os.Args[1:])
 	if err != nil {
 		return err
@@ -113,6 +116,7 @@ func printUsage() {
 	fmt.Println()
 	fmt.Println("Usage:")
 	fmt.Println("  opencola [flags] [prompt]")
+	fmt.Println("  opencola quest <name> [\"<objective>\"]   endless work, pushed forward cycle by cycle (opencola quest --help)")
 	fmt.Println()
 	fmt.Println("Flags:")
 	fmt.Println("  --cwd <dir>     working directory (default: current dir)")
@@ -637,6 +641,13 @@ func (t *TUI) handleCommand(input string) bool {
 				fmt.Printf("Selected model: %s (%s)\n", label, selected)
 			}
 		}
+
+	case "/quest", "/quests":
+		cwd, _ := os.Getwd()
+		if err := questList(cwd); err != nil {
+			fmt.Println(err)
+		}
+		fmt.Println("Run a quest in another terminal: opencola quest <name> \"<objective>\"")
 
 	case "/reset":
 		t.ag.Reset()

@@ -69,6 +69,7 @@ still carries the previous direction, a pilot for the Freebuff CLI. Today:
 | VT emulator / headless pilot | Experimental, from the Freebuff era. See [docs/archive](docs/archive/). |
 | Lanes: `infer`, `oracle`, `decide`, `predict` | Works. Oracle and decide answer in one grammar-constrained token, with confidence and a ranking from token probabilities. They can run on a separate decision model. |
 | OCP, the OpenCola Control Protocol | Works. `opencola --ocp` lets another program, such as a more capable coding agent, drive OpenCola over stdin/stdout, watch every model call and tool run, and tune it. See [OCP.md](docs/OCP.md). |
+| Quests (`opencola quest`) | Works. Endless objectives worked on in fresh, compact cycles, with a progress oracle, model-maintained notes and a journal. See [QUEST.md](docs/QUEST.md). |
 | Automatic oracles inside the agent loop, context packs | Not built yet. See [ORACLE.md](docs/ORACLE.md) and the [roadmap](docs/ROADMAP.md). |
 
 ## Install
@@ -123,6 +124,21 @@ OPENAI_BASE_URL=http://127.0.0.1:8081/v1     # or unix:///run/llama.sock
 ```
 
 Local endpoints are never written to `config.json`.
+
+## Quests: endless work on your own machine
+
+Some objectives can't be finished, only pushed forward: "build a Prolog-based
+LLM". A quest works on one nonstop, in short cycles that keep the context small.
+Each cycle does one concrete increment and reports it in a journal you can
+watch grow:
+
+```bash
+opencola quest prolog-llm "build a version of an LLM based on Prolog"
+tail -f .opencola/quests/prolog-llm/journal.md
+opencola quest status prolog-llm
+```
+
+Details: [docs/QUEST.md](docs/QUEST.md).
 
 ## Driving OpenCola from another agent (OCP)
 
@@ -198,6 +214,8 @@ cmd/terminal.go  terminal size via ioctl
 cmd/pilot.go     legacy Freebuff pty pilot
 cmd/vt.go        minimal VT screen emulator (headless pilot, experimental)
 cmd/ocp.go       --ocp mode wiring
+cmd/quest.go     the quest command
+quest/           endless quests: cycles, journal, notes, progress
 agent/           agent loop and tool orchestration
 lanes/           inference lanes: infer, oracle, decide, predict; per-lane statistics
 ocp/             OpenCola Control Protocol server
@@ -206,7 +224,7 @@ session/         conversation history and per-project snapshots
 tools/           read_file, write_file, exec
 config/          JSON and .env config loading
 tests/           tmux-based TUI tests, captures and fixtures
-docs/            mission, oracle-mode design, OCP spec, tuning journal, roadmap, archived notes
+docs/            mission, oracle-mode design, OCP spec, quests, tuning journal, roadmap, archived notes
 ```
 
 ## License
