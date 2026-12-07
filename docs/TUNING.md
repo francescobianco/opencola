@@ -52,6 +52,8 @@ All answers were identical in both configurations.
 - **H6: `-np 2` as a middle ground.** One slot for the main lane and one for
   short lanes. Measure main-lane decode while an oracle runs alongside.
 
+---
+
 ## 2026-12-07: first OCP session on qwen4-35b-a3b-yoga
 
 **Setup.** llama.cpp `llama-server` on the same machine, model
