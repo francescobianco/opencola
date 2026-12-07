@@ -103,3 +103,21 @@ func TestRunUnknownToolIsReportedToModel(t *testing.T) {
 		t.Fatalf("got %+v", last)
 	}
 }
+
+type failingProvider struct{ scriptedProvider }
+
+func (p *failingProvider) Chat(context.Context, []provider.Message, []provider.ToolDefinition, provider.StreamHandler) (provider.Response, error) {
+	return provider.Response{}, context.Canceled
+}
+
+func TestFailedRunIsRolledBack(t *testing.T) {
+	ag := New(&failingProvider{}, nil)
+	ag.SetSystemPrompt("sys")
+	if _, err := ag.Run(context.Background(), "go"); err == nil {
+		t.Fatal("expected an error")
+	}
+	msgs := ag.Messages()
+	if len(msgs) != 1 || msgs[0].Role != "system" {
+		t.Fatalf("session after failed run: %+v", msgs)
+	}
+}

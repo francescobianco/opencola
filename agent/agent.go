@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/francescobianco/opencola/provider"
 	"github.com/francescobianco/opencola/session"
@@ -16,6 +17,7 @@ type Agent struct {
 	order        []string
 	session      *session.Session
 	systemPrompt string
+	maxSteps     int
 }
 
 func New(p provider.Provider, toolList []tools.Tool) *Agent {
@@ -30,7 +32,20 @@ func New(p provider.Provider, toolList []tools.Tool) *Agent {
 		tools:    toolMap,
 		order:    order,
 		session:  session.New(),
+		maxSteps: DefaultMaxSteps,
 	}
+}
+
+// SetMaxSteps bounds the model calls of one run.
+func (a *Agent) SetMaxSteps(n int) {
+	if n > 0 {
+		a.maxSteps = n
+	}
+}
+
+// Messages returns a copy of the conversation so far.
+func (a *Agent) Messages() []provider.Message {
+	return append([]provider.Message(nil), a.session.Messages...)
 }
 
 // SetSystemPrompt sets the system message that opens every conversation. It
@@ -87,11 +102,17 @@ type RunHooks struct {
 	OnContent   func(delta string)
 	OnReasoning func(delta string)
 	OnUsage     func(provider.Usage)
+
+	// Structured hooks, for controllers that observe a run (see docs/OCP.md).
+	OnCallStart  func(step int, messages []provider.Message)
+	OnCallEnd    func(step int, resp provider.Response, seconds float64)
+	OnToolCall   func(step int, call provider.ToolCall)
+	OnToolResult func(step int, call provider.ToolCall, output string, failed bool, seconds float64)
 }
 
-// maxSteps bounds the number of model calls in one run, so a model stuck in a
-// tool loop cannot run forever.
-const maxSteps = 50
+// DefaultMaxSteps bounds the number of model calls in one run, so a model
+// stuck in a tool loop cannot run forever.
+const DefaultMaxSteps = 50
 
 func (a *Agent) Run(ctx context.Context, input string) (string, error) {
 	return a.RunWithHooks(ctx, input, RunHooks{})
@@ -110,23 +131,34 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 	if len(a.session.Messages) == 0 && a.systemPrompt != "" {
 		a.session.Add(provider.Message{Role: "system", Content: a.systemPrompt})
 	}
+	// A failed or cancelled run is rolled back, so the conversation never
+	// keeps a question without an answer.
+	before := len(a.session.Messages)
 	a.session.Add(provider.Message{Role: "user", Content: input})
 
 	var result strings.Builder
 	tools := a.getToolDefinitions()
 
-	for step := 0; step < maxSteps; step++ {
+	for step := 1; step <= a.maxSteps; step++ {
 		log("querying model %s", a.provider.ModelName())
+		if hooks.OnCallStart != nil {
+			hooks.OnCallStart(step, a.Messages())
+		}
 
+		started := time.Now()
 		resp, err := a.provider.Chat(ctx, a.session.Messages, tools, provider.StreamHandler{
 			OnContent:   hooks.OnContent,
 			OnReasoning: hooks.OnReasoning,
 		})
 		if err != nil {
+			a.session.Messages = a.session.Messages[:before]
 			return result.String(), fmt.Errorf("chat: %w", err)
 		}
 		if hooks.OnUsage != nil {
 			hooks.OnUsage(resp.Usage)
+		}
+		if hooks.OnCallEnd != nil {
+			hooks.OnCallEnd(step, resp, time.Since(started).Seconds())
 		}
 
 		// Reasoning is shown live but not kept: it would only fill the context.
@@ -142,7 +174,14 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 		}
 
 		for _, tc := range resp.ToolCalls {
-			output := a.runTool(ctx, tc, log)
+			if hooks.OnToolCall != nil {
+				hooks.OnToolCall(step, tc)
+			}
+			toolStart := time.Now()
+			output, failed := a.runTool(ctx, tc, log)
+			if hooks.OnToolResult != nil {
+				hooks.OnToolResult(step, tc, output, failed, time.Since(toolStart).Seconds())
+			}
 			a.session.Add(provider.Message{
 				Role:       "tool",
 				ToolCallID: tc.ID,
@@ -151,14 +190,15 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 		}
 	}
 
-	return result.String(), fmt.Errorf("stopped after %d model calls without a final answer", maxSteps)
+	a.session.Messages = a.session.Messages[:before]
+	return result.String(), fmt.Errorf("stopped after %d model calls without a final answer", a.maxSteps)
 }
 
-func (a *Agent) runTool(ctx context.Context, tc provider.ToolCall, log func(string, ...any)) string {
+func (a *Agent) runTool(ctx context.Context, tc provider.ToolCall, log func(string, ...any)) (string, bool) {
 	tool, ok := a.tools[tc.Name]
 	if !ok {
 		log("unknown tool: %s", tc.Name)
-		return fmt.Sprintf("error: unknown tool %q", tc.Name)
+		return fmt.Sprintf("error: unknown tool %q", tc.Name), true
 	}
 	log("running tool: %s %s", tc.Name, summarizeArgs(tc.Arguments))
 	output, err := tool.Execute(ctx, tc.Arguments)
@@ -166,7 +206,7 @@ func (a *Agent) runTool(ctx context.Context, tc provider.ToolCall, log func(stri
 		output = strings.TrimSpace(output + "\nerror: " + err.Error())
 	}
 	log("tool completed: %s", tc.Name)
-	return output
+	return output, err != nil
 }
 
 func summarizeArgs(args string) string {

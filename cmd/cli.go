@@ -22,6 +22,7 @@ const author = "by Francesco Bianco <bianco@javanile.org>"
 type runOptions struct {
 	freebuff  bool
 	noDetect  bool
+	ocp       bool
 	continueS bool
 	cwd       string
 	prompt    string
@@ -63,6 +64,9 @@ func Run() error {
 			return fmt.Errorf("--cwd: %w", err)
 		}
 	}
+	if opts.ocp {
+		return runOCPMode(!opts.noDetect)
+	}
 	return runAgentMode(opts.prompt, !opts.noDetect)
 }
 
@@ -76,6 +80,8 @@ func parseArgs(args []string) (runOptions, error) {
 			opts.freebuff = true
 		case "--no-detect":
 			opts.noDetect = true
+		case "--ocp":
+			opts.ocp = true
 		case "--api":
 			// Deprecated: the native agent loop is now the default mode.
 		case "--continue":
@@ -114,6 +120,7 @@ func printUsage() {
 	fmt.Println("Flags:")
 	fmt.Println("  --cwd <dir>     working directory (default: current dir)")
 	fmt.Println("  --no-detect     don't look for a local engine (llama.cpp, Ollama, LM Studio, vLLM)")
+	fmt.Println("  --ocp           speak the OpenCola Control Protocol on stdin/stdout (see docs/OCP.md)")
 	fmt.Println("  --freebuff      legacy: pilot the freebuff CLI in a pty instead of the native agent")
 	fmt.Println("  --continue      legacy: continue the last freebuff conversation (with --freebuff)")
 	fmt.Println("  -h, --help      show this help")
@@ -203,9 +210,17 @@ type TUI struct {
 	spinnerDone chan struct{}
 }
 
-func runAgentMode(initialPrompt string, detect bool) error {
-	fmt.Print("\033[2J\033[H")
+// endpointSetup is the configuration loaded at startup and the endpoint
+// chosen from it.
+type endpointSetup struct {
+	cfg     *config.Config
+	cfgPath string
+	envCfg  *config.EnvConfig
+	envPath string
+	active  *config.ProviderConfig // nil when there is nothing to connect to
+}
 
+func resolveEndpoint(detect bool) endpointSetup {
 	cfgPath := config.DefaultConfigPath()
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -236,33 +251,45 @@ func runAgentMode(initialPrompt string, detect bool) error {
 		cfg.Save(cfgPath)
 	}
 
-	toolList := []tools.Tool{
+	active := local
+	if active == nil {
+		active = cfg.ActiveProvider()
+	}
+	if active != nil && active.APIKey == "" && !isLocalProvider(active.Provider) {
+		active = nil
+	}
+	return endpointSetup{cfg: cfg, cfgPath: cfgPath, envCfg: envCfg, envPath: envPath, active: active}
+}
+
+func defaultTools() []tools.Tool {
+	return []tools.Tool{
 		tools.ReadFileTool{},
 		tools.WriteFileTool{},
 		tools.ExecTool{},
 	}
+}
 
-	ag := agent.New(nil, toolList)
+func runAgentMode(initialPrompt string, detect bool) error {
+	fmt.Print("\033[2J\033[H")
+
+	setup := resolveEndpoint(detect)
+	ag := agent.New(nil, defaultTools())
 	ag.SetSystemPrompt(systemPrompt())
 
 	tui := &TUI{
 		ag:          ag,
-		cfg:         cfg,
-		cfgPath:     cfgPath,
-		envCfg:      envCfg,
-		envPath:     envPath,
+		cfg:         setup.cfg,
+		cfgPath:     setup.cfgPath,
+		envCfg:      setup.envCfg,
+		envPath:     setup.envPath,
 		ctx:         context.Background(),
 		input:       NewInputReader(),
 		spinning:    false,
 		spinnerDone: make(chan struct{}),
 	}
 
-	active := local
-	if active == nil {
-		active = cfg.ActiveProvider()
-	}
-	if p := active; p != nil && (p.APIKey != "" || isLocalProvider(p.Provider)) {
-		tui.connect(p)
+	if setup.active != nil {
+		tui.connect(setup.active)
 	}
 
 	tui.input.LoadHistory(config.DefaultHistoryPath())

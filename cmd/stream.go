@@ -24,17 +24,13 @@ func systemPrompt() string {
 		"Read only what you need, prefer small targeted changes, and keep answers short and concrete."
 }
 
-// connect makes p the active provider. For an engine on this machine it also
-// picks the loaded model when none is configured and reads the context size.
-func (t *TUI) connect(p *config.ProviderConfig) {
-	prov := newProvider(p.Provider, p.APIKey, p.Model, normalizeProviderBaseURL(p.Provider, p.BaseURL))
-	t.activeLocal = isLocalProvider(p.Provider)
-	t.ctxSize = 0
-	t.usage = provider.Usage{}
-	t.models = nil
-	t.modelsKey = ""
-
-	if t.activeLocal {
+// openProvider builds the provider for p. For an engine on this machine it
+// also picks the loaded model when none is configured and reads the context
+// window.
+func openProvider(p *config.ProviderConfig) (prov provider.Provider, local bool, ctxSize int) {
+	prov = newProvider(p.Provider, p.APIKey, p.Model, normalizeProviderBaseURL(p.Provider, p.BaseURL))
+	local = isLocalProvider(p.Provider)
+	if local {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		if p.Model == "" {
@@ -44,10 +40,21 @@ func (t *TUI) connect(p *config.ProviderConfig) {
 		}
 		if engine, ok := prov.(provider.Engine); ok {
 			if n, err := engine.ContextSize(ctx); err == nil {
-				t.ctxSize = n
+				ctxSize = n
 			}
 		}
 	}
+	return prov, local, ctxSize
+}
+
+// connect makes p the active provider.
+func (t *TUI) connect(p *config.ProviderConfig) {
+	prov, local, ctxSize := openProvider(p)
+	t.activeLocal = local
+	t.ctxSize = ctxSize
+	t.usage = provider.Usage{}
+	t.models = nil
+	t.modelsKey = ""
 	t.ag.SetProvider(prov)
 }
 

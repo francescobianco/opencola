@@ -1,7 +1,9 @@
 # Oracle mode and parallel inference
 
-> Design document. Nothing described here is implemented yet. See the
-> [roadmap](ROADMAP.md) for the plan.
+> Design document. The lane primitives (`infer`, `oracle`, `decide`,
+> `predict`) and the decision model are implemented and can be driven through
+> [OCP](OCP.md). The scheduler, automatic oracles inside the agent loop and
+> context packs are not built yet. See the [roadmap](ROADMAP.md).
 
 ## The problem: slow models, small machines
 

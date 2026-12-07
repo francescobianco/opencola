@@ -4,17 +4,17 @@ import "context"
 
 // ToolCall is a function call requested by the model.
 type ToolCall struct {
-	ID        string
-	Name      string
-	Arguments string
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
 }
 
 // Message is one entry of the conversation, in OpenAI chat format.
 type Message struct {
-	Role       string // system, user, assistant, tool
-	Content    string
-	ToolCalls  []ToolCall // assistant messages that request tools
-	ToolCallID string     // tool messages: the call they answer
+	Role       string     `json:"role"` // system, user, assistant, tool
+	Content    string     `json:"content,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`   // assistant messages that request tools
+	ToolCallID string     `json:"tool_call_id,omitempty"` // tool messages: the call they answer
 }
 
 type ToolDefinition struct {
@@ -27,11 +27,11 @@ type ToolDefinition struct {
 // tokenizer; the per-second rates and cache figures are filled in when the
 // engine reports them (llama.cpp does).
 type Usage struct {
-	PromptTokens       int
-	CompletionTokens   int
-	CachedTokens       int     // prompt tokens reused from the KV cache
-	PromptPerSecond    float64 // prefill speed
-	PredictedPerSecond float64 // decode speed
+	PromptTokens       int     `json:"prompt_tokens"`
+	CompletionTokens   int     `json:"completion_tokens"`
+	CachedTokens       int     `json:"cached_tokens"` // prompt tokens reused from the KV cache
+	PromptPerSecond    float64 `json:"prefill_tok_s"` // prefill speed
+	PredictedPerSecond float64 `json:"decode_tok_s"`  // decode speed
 }
 
 type Response struct {
@@ -72,4 +72,47 @@ type Engine interface {
 	ContextSize(ctx context.Context) (int, error)
 	// Tokenize counts tokens with the engine's own tokenizer.
 	Tokenize(ctx context.Context, text string) (int, error)
+}
+
+// CompletionRequest is a single, non-streaming request used by the short
+// lanes (oracle, decision, prediction, classic inference). Fields other than
+// Messages are optional; engine-specific ones are ignored by engines that do
+// not support them.
+type CompletionRequest struct {
+	Messages        []Message
+	MaxTokens       int
+	Temperature     *float64
+	Stop            []string
+	Grammar         string // GBNF grammar constraining the output (llama.cpp)
+	TopLogprobs     int    // alternatives to report for each generated token
+	DisableThinking bool   // ask reasoning models to answer directly
+}
+
+// TokenLogprob is one generated token, with its log probability and the most
+// likely alternatives the engine considered for that position.
+type TokenLogprob struct {
+	Token        string
+	Logprob      float64
+	Alternatives map[string]float64 // token -> logprob
+}
+
+type CompletionResult struct {
+	Text     string
+	Tokens   []TokenLogprob // empty when the engine does not report logprobs
+	Usage    Usage
+	Duration float64 // seconds, wall clock
+}
+
+// Completer is implemented by providers that support single completions with
+// the options above.
+type Completer interface {
+	Complete(ctx context.Context, req CompletionRequest) (CompletionResult, error)
+}
+
+// Tunable is implemented by providers whose sampling for streamed chats can
+// be adjusted at run time.
+type Tunable interface {
+	// SetSampling sets the temperature (nil: engine default) and whether
+	// reasoning models may think before answering.
+	SetSampling(temperature *float64, thinking bool)
 }

@@ -45,6 +45,24 @@ dependency, not by date.
 - [ ] Metrics: prompt tokens processed and cached tokens reused per turn,
       plus time to first token.
 
+## Phase 2b: Control protocol and lanes (done)
+
+Pulled forward so that OpenCola can be driven, watched and tuned by a more
+capable coding agent while the rest is built.
+
+- [x] OCP, the OpenCola Control Protocol (`opencola --ocp`): a UCI-style
+      line protocol on stdin/stdout. Spec: [OCP.md](OCP.md).
+- [x] Lanes as harness primitives: `infer`, `oracle`, `decide`, `predict`,
+      plus the `task` agent loop, running concurrently with job ids and
+      `stop`.
+- [x] Oracle and decide: one grammar-constrained token, confidence and
+      ranking from token probabilities renormalized over the valid options.
+- [x] Predict: short bounded answer with geometric-mean confidence.
+- [x] Optional decision model (`decision.url`) serving the short lanes.
+- [x] Task observability: per-call and per-tool events, `trace`, session
+      dump, per-lane statistics.
+- [x] Tuning journal: [TUNING.md](TUNING.md).
+
 ## Phase 3: Oracle mode and parallel lanes
 
 Design: [ORACLE.md](ORACLE.md).
@@ -53,17 +71,18 @@ Design: [ORACLE.md](ORACLE.md).
       priorities and preemption.
 - [ ] Concurrent requests to the engine using parallel slots
       (llama.cpp `--parallel`), with slot count tuned to the machine.
-- [ ] Oracle primitive: constrained choices, `max_tokens` cap, logprob
-      confidence, escalation when uncertain.
-- [ ] First oracles: relevant file / symbol, next action, "did the change
-      work?", "is the plan off track?".
+- [x] Oracle primitive: constrained choices, `max_tokens` cap, logprob
+      confidence (see phase 2b).
+- [ ] Escalation when an oracle is uncertain.
+- [ ] The agent loop consults oracles on its own: relevant file / symbol,
+      next action, "did the change work?", "is the plan off track?".
 - [ ] Streamed tool calls, so tools start before the answer is complete.
 - [ ] Prefetch of likely files during generation, and use of idle inference
       time during builds and tests.
 - [ ] Context packs (brief, plan, excerpts, history, project summary),
       saved and restored as KV-cache states.
-- [ ] Optional decision model next to the main model, also used as the
-      speculative-decoding draft.
+- [x] Optional decision model next to the main model (see phase 2b).
+- [ ] The decision model also used as the speculative-decoding draft.
 - [ ] Benchmark: time to task completion at 5 tok/s, single lane compared
       with oracle and parallel lanes.
 

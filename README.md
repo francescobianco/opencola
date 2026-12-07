@@ -65,7 +65,9 @@ still carries the previous direction, a pilot for the Freebuff CLI. Today:
 | Tools: `read_file`, `write_file`, `exec` | Work. They are basic and not yet optimized for same-machine use. |
 | Freebuff pilot (`--freebuff`) | Legacy. Kept behind a flag and due to be retired. |
 | VT emulator / headless pilot | Experimental, from the Freebuff era. See [docs/archive](docs/archive/). |
-| Oracle mode, parallel lanes, context packs | Designed, not built yet. See [ORACLE.md](docs/ORACLE.md) and the [roadmap](docs/ROADMAP.md). |
+| Lanes: `infer`, `oracle`, `decide`, `predict` | Works. Oracle and decide answer in one grammar-constrained token, with confidence and a ranking from token probabilities. They can run on a separate decision model. |
+| OCP, the OpenCola Control Protocol | Works. `opencola --ocp` lets another program, such as a more capable coding agent, drive OpenCola over stdin/stdout, watch every model call and tool run, and tune it. See [OCP.md](docs/OCP.md). |
+| Automatic oracles inside the agent loop, context packs | Not built yet. See [ORACLE.md](docs/ORACLE.md) and the [roadmap](docs/ROADMAP.md). |
 
 ## Install
 
@@ -120,6 +122,22 @@ OPENAI_BASE_URL=http://127.0.0.1:8081/v1     # or unix:///run/llama.sock
 
 Local endpoints are never written to `config.json`.
 
+## Driving OpenCola from another agent (OCP)
+
+OpenCola is meant to be driven, observed and tuned by a more capable coding
+agent. `opencola --ocp` speaks a line protocol on stdin/stdout, in the spirit
+of UCI for chess engines:
+
+```bash
+$ printf '%s\n' 'oracle {"id":"o1","question":"Is Go garbage-collected?"}' | ./opencola --ocp
+started {"id":"o1","lane":"oracle"}
+result {"id":"o1","lane":"oracle","ok":true,"answer":"yes","confidence":0.9963,"ranking":[...],"usage":{...}}
+bye
+```
+
+The full specification is in [docs/OCP.md](docs/OCP.md). What has been
+learned from watching OpenCola work is in [docs/TUNING.md](docs/TUNING.md).
+
 ## Commands (native agent loop)
 
 | Command | Description |
@@ -141,6 +159,7 @@ Local endpoints are never written to `config.json`.
 |---|---|
 | `--cwd <dir>` | Working directory (default: current directory) |
 | `--no-detect` | Don't look for a local engine on the default ports |
+| `--ocp` | Speak the OpenCola Control Protocol on stdin/stdout |
 | `--freebuff` | Legacy: pilot the Freebuff CLI in a pty instead of the native agent |
 | `--continue` | Legacy: continue the last Freebuff conversation (only with `--freebuff`) |
 | `-h`, `--help` | Show help |
@@ -168,13 +187,16 @@ cmd/input.go     readline: history, tab completion, multi-line editing
 cmd/terminal.go  terminal size via ioctl
 cmd/pilot.go     legacy Freebuff pty pilot
 cmd/vt.go        minimal VT screen emulator (headless pilot, experimental)
+cmd/ocp.go       --ocp mode wiring
 agent/           agent loop and tool orchestration
+lanes/           inference lanes: infer, oracle, decide, predict; per-lane statistics
+ocp/             OpenCola Control Protocol server
 provider/        Provider interface and a small streaming OpenAI-compatible client (http or unix socket)
 session/         conversation history
 tools/           read_file, write_file, exec
 config/          JSON and .env config loading
 tests/           tmux-based TUI tests, captures and fixtures
-docs/            mission, oracle-mode design, roadmap, archived notes
+docs/            mission, oracle-mode design, OCP spec, tuning journal, roadmap, archived notes
 ```
 
 ## License

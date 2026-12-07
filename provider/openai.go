@@ -27,6 +27,8 @@ type OpenAIProvider struct {
 	name           string
 	fallbackModels []ModelInfo
 	allowedModels  map[string]struct{}
+	temperature    *float64
+	noThinking     bool
 }
 
 // NewOpenAI builds a provider. baseURL may be an http(s) URL or
@@ -91,6 +93,11 @@ func (p *OpenAIProvider) Name() string          { return p.name }
 func (p *OpenAIProvider) ModelName() string     { return p.model }
 func (p *OpenAIProvider) SetModel(model string) { p.model = model }
 
+func (p *OpenAIProvider) SetSampling(temperature *float64, thinking bool) {
+	p.temperature = temperature
+	p.noThinking = !thinking
+}
+
 // ---- wire format -----------------------------------------------------------
 
 type wireFunction struct {
@@ -121,14 +128,68 @@ type wireTool struct {
 	} `json:"function"`
 }
 
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
 type chatRequest struct {
-	Model         string        `json:"model"`
-	Messages      []wireMessage `json:"messages"`
-	Tools         []wireTool    `json:"tools,omitempty"`
-	Stream        bool          `json:"stream"`
-	StreamOptions struct {
-		IncludeUsage bool `json:"include_usage"`
-	} `json:"stream_options"`
+	Model              string         `json:"model"`
+	Messages           []wireMessage  `json:"messages"`
+	Tools              []wireTool     `json:"tools,omitempty"`
+	Stream             bool           `json:"stream"`
+	StreamOptions      *streamOptions `json:"stream_options,omitempty"`
+	MaxTokens          int            `json:"max_tokens,omitempty"`
+	Temperature        *float64       `json:"temperature,omitempty"`
+	Stop               []string       `json:"stop,omitempty"`
+	Grammar            string         `json:"grammar,omitempty"`
+	Logprobs           bool           `json:"logprobs,omitempty"`
+	TopLogprobs        int            `json:"top_logprobs,omitempty"`
+	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
+}
+
+type wireLogprob struct {
+	Token   string  `json:"token"`
+	Logprob float64 `json:"logprob"`
+}
+
+type wireTimings struct {
+	CacheN             int     `json:"cache_n"`
+	PromptN            int     `json:"prompt_n"`
+	PromptPerSecond    float64 `json:"prompt_per_second"`
+	PredictedN         int     `json:"predicted_n"`
+	PredictedPerSecond float64 `json:"predicted_per_second"`
+}
+
+type wireUsage struct {
+	PromptTokens        int `json:"prompt_tokens"`
+	CompletionTokens    int `json:"completion_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
+// applyUsage merges the usage and llama.cpp timings blocks into u.
+func applyUsage(u *Usage, wu *wireUsage, t *wireTimings) {
+	if wu != nil {
+		u.PromptTokens = wu.PromptTokens
+		u.CompletionTokens = wu.CompletionTokens
+		if wu.PromptTokensDetails != nil {
+			u.CachedTokens = wu.PromptTokensDetails.CachedTokens
+		}
+	}
+	if t != nil {
+		u.PromptPerSecond = t.PromptPerSecond
+		u.PredictedPerSecond = t.PredictedPerSecond
+		if t.CacheN > 0 {
+			u.CachedTokens = t.CacheN
+		}
+		if u.PromptTokens == 0 {
+			u.PromptTokens = t.CacheN + t.PromptN
+		}
+		if u.CompletionTokens == 0 {
+			u.CompletionTokens = t.PredictedN
+		}
+	}
 }
 
 type streamChunk struct {
@@ -141,21 +202,9 @@ type streamChunk struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage *struct {
-		PromptTokens        int `json:"prompt_tokens"`
-		CompletionTokens    int `json:"completion_tokens"`
-		PromptTokensDetails *struct {
-			CachedTokens int `json:"cached_tokens"`
-		} `json:"prompt_tokens_details"`
-	} `json:"usage"`
-	Timings *struct {
-		CacheN             int     `json:"cache_n"`
-		PromptN            int     `json:"prompt_n"`
-		PromptPerSecond    float64 `json:"prompt_per_second"`
-		PredictedN         int     `json:"predicted_n"`
-		PredictedPerSecond float64 `json:"predicted_per_second"`
-	} `json:"timings"`
-	Error *struct {
+	Usage   *wireUsage   `json:"usage"`
+	Timings *wireTimings `json:"timings"`
+	Error   *struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }
@@ -180,11 +229,15 @@ func toWireMessages(messages []Message) []wireMessage {
 
 func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []ToolDefinition, h StreamHandler) (Response, error) {
 	req := chatRequest{
-		Model:    p.model,
-		Messages: toWireMessages(messages),
-		Stream:   true,
+		Model:         p.model,
+		Messages:      toWireMessages(messages),
+		Stream:        true,
+		StreamOptions: &streamOptions{IncludeUsage: true},
+		Temperature:   p.temperature,
 	}
-	req.StreamOptions.IncludeUsage = true
+	if p.noThinking {
+		req.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
+	}
 	for _, t := range tools {
 		var wt wireTool
 		wt.Type = "function"
@@ -194,29 +247,12 @@ func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []T
 		req.Tools = append(req.Tools, wt)
 	}
 
-	body, err := json.Marshal(req)
-	if err != nil {
-		return Response{}, err
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return Response{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	if p.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
-	}
-
 	start := time.Now()
-	resp, err := p.http.Do(httpReq)
+	resp, err := p.postChat(ctx, req)
 	if err != nil {
-		return Response{}, fmt.Errorf("chat completion: %w", err)
+		return Response{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return Response{}, httpError("chat completion", resp)
-	}
 
 	out, err := readStream(resp.Body, h)
 	if err != nil {
@@ -225,6 +261,98 @@ func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []T
 	if out.Usage.PredictedPerSecond == 0 && out.Usage.CompletionTokens > 0 {
 		if secs := time.Since(start).Seconds(); secs > 0 {
 			out.Usage.PredictedPerSecond = float64(out.Usage.CompletionTokens) / secs
+		}
+	}
+	return out, nil
+}
+
+func (p *OpenAIProvider) postChat(ctx context.Context, req chatRequest) (*http.Response, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if req.Stream {
+		httpReq.Header.Set("Accept", "text/event-stream")
+	}
+	if p.apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
+	}
+	resp, err := p.http.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("chat completion: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return nil, httpError("chat completion", resp)
+	}
+	return resp, nil
+}
+
+// Complete runs one non-streaming chat completion with the short-lane
+// options: grammar, logprobs, token cap and thinking control.
+func (p *OpenAIProvider) Complete(ctx context.Context, cr CompletionRequest) (CompletionResult, error) {
+	req := chatRequest{
+		Model:       p.model,
+		Messages:    toWireMessages(cr.Messages),
+		MaxTokens:   cr.MaxTokens,
+		Temperature: cr.Temperature,
+		Stop:        cr.Stop,
+		Grammar:     cr.Grammar,
+	}
+	if cr.TopLogprobs > 0 {
+		req.Logprobs = true
+		req.TopLogprobs = cr.TopLogprobs
+	}
+	if cr.DisableThinking {
+		req.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
+	}
+
+	start := time.Now()
+	resp, err := p.postChat(ctx, req)
+	if err != nil {
+		return CompletionResult{}, err
+	}
+	defer resp.Body.Close()
+
+	var payload struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			Logprobs *struct {
+				Content []struct {
+					wireLogprob
+					TopLogprobs []wireLogprob `json:"top_logprobs"`
+				} `json:"content"`
+			} `json:"logprobs"`
+		} `json:"choices"`
+		Usage   *wireUsage   `json:"usage"`
+		Timings *wireTimings `json:"timings"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return CompletionResult{}, fmt.Errorf("decode completion: %w", err)
+	}
+	if len(payload.Choices) == 0 {
+		return CompletionResult{}, fmt.Errorf("no choices in response")
+	}
+
+	choice := payload.Choices[0]
+	out := CompletionResult{Text: choice.Message.Content, Duration: time.Since(start).Seconds()}
+	applyUsage(&out.Usage, payload.Usage, payload.Timings)
+	if choice.Logprobs != nil {
+		for _, t := range choice.Logprobs.Content {
+			tl := TokenLogprob{Token: t.Token, Logprob: t.Logprob, Alternatives: map[string]float64{}}
+			for _, alt := range t.TopLogprobs {
+				if cur, ok := tl.Alternatives[alt.Token]; !ok || alt.Logprob > cur {
+					tl.Alternatives[alt.Token] = alt.Logprob
+				}
+			}
+			out.Tokens = append(out.Tokens, tl)
 		}
 	}
 	return out, nil
@@ -292,26 +420,7 @@ func readStream(r io.Reader, h StreamHandler) (Response, error) {
 			}
 		}
 
-		if u := chunk.Usage; u != nil {
-			out.Usage.PromptTokens = u.PromptTokens
-			out.Usage.CompletionTokens = u.CompletionTokens
-			if u.PromptTokensDetails != nil {
-				out.Usage.CachedTokens = u.PromptTokensDetails.CachedTokens
-			}
-		}
-		if t := chunk.Timings; t != nil {
-			out.Usage.PromptPerSecond = t.PromptPerSecond
-			out.Usage.PredictedPerSecond = t.PredictedPerSecond
-			if t.CacheN > 0 {
-				out.Usage.CachedTokens = t.CacheN
-			}
-			if out.Usage.PromptTokens == 0 {
-				out.Usage.PromptTokens = t.CacheN + t.PromptN
-			}
-			if out.Usage.CompletionTokens == 0 {
-				out.Usage.CompletionTokens = t.PredictedN
-			}
-		}
+		applyUsage(&out.Usage, chunk.Usage, chunk.Timings)
 	}
 	if err := scanner.Err(); err != nil {
 		return out, fmt.Errorf("read stream: %w", err)
