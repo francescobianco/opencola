@@ -97,7 +97,10 @@ func toolVersion(path, name string) string {
 	case "tmux":
 		arg = "-V"
 	}
-	out, err := exec.CommandContext(ctx, path, arg).CombinedOutput()
+	cmd := exec.CommandContext(ctx, path, arg)
+	cmd.Stdin = nil
+	cmd.WaitDelay = 500 * time.Millisecond // stubs that spawn helpers must not hang the card
+	out, err := cmd.CombinedOutput()
 	if err != nil && len(out) == 0 {
 		return ""
 	}
