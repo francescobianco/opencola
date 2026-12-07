@@ -415,6 +415,12 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 		s.Cycles = n
 		s.LastCycle = time.Now()
 	}
+	if runErr != nil && ctx.Err() != nil {
+		// Interrupted (the quest was stopped): the cycle is not counted and
+		// will run again; its files stay and go into the next commit.
+		_ = q.appendJournal(fmt.Sprintf("\n_Cycle %d interrupted after %s; it will run again._\n", n, elapsed.Round(time.Second)))
+		return runErr
+	}
 	if runErr != nil {
 		r.updateLive(func(s *State) { addCycle(s); s.Failures++ })
 		_ = q.appendJournal(fmt.Sprintf("\n## Cycle %d · %s (%s)\n\n**Failed:** %s\n", n, start.Format("2006-01-02 15:04"), elapsed.Round(time.Second), runErr))
