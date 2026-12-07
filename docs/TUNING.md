@@ -7,6 +7,32 @@ given machine, model and engine configuration.
 
 ---
 
+## 2026-12-08: whole-file read with yoga-ai's prefill kernel (patch 0006)
+
+**Setup.** Same as the H2 run (`tests/tools/ocp_h2.py`, `-np 1`,
+`--cache-ram 2048`), engine rebuilt with the new flash-attention prefill
+kernel. `cmd/cli.go` has grown a little since.
+
+| Run | New tokens | Context reached | Prefill | Model call |
+|---|---|---|---|---|
+| 2026-12-07, old kernel | 8527 | 9.4K | 106 tok/s | 81 s |
+| new kernel, A | 9012 | 10.3K | 112 tok/s | 82 s |
+| new kernel, B | 9012 | 10.3K | 108 tok/s | 84 s |
+| first call (empty cache), 1234 tokens | 1234 | 1.2K | 141 tok/s | 20 s |
+
+**Reading.** On this path the gain is 2–6%, not the expected 107 → 150
+tok/s at 8K. Possible reasons, to check with yoga-ai: the kernel may not
+engage when the batch starts from a cached prefix (1260 tokens restored
+from `--cache-ram`), or the end-to-end figure includes work the kernel
+benchmark does not.
+
+The conclusion of H2/H7 is unchanged: a whole-file read costs more than
+a minute here, and targeted reads remain the larger win. The first call of
+a session is now 1234 tokens because the system prompt carries the
+environment card: 20 s once per session, cached afterwards.
+
+---
+
 ## 2026-12-08: the quest spends steps probing the machine
 
 **Observed** on the reference Mac quest (prefill about 14 tok/s, 12 steps
