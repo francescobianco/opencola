@@ -142,6 +142,14 @@ opencola panel                       # web panel on http://127.0.0.1:9903
 
 Details: [docs/QUEST.md](docs/QUEST.md).
 
+## Transcripts and audit
+
+Every session (TUI, OCP, quest) is recorded in `.opencola/transcripts/` of the
+project, ignored by git, with timestamps and the numbers that matter on a slow
+machine: new prompt tokens, prefill and decode seconds, queue wait, and what
+each tool result cost the next model call. `opencola audit` turns them into a
+report of where the time goes. See [docs/AUDIT.md](docs/AUDIT.md).
+
 ## Driving OpenCola from another agent (OCP)
 
 OpenCola is meant to be driven, observed and tuned by a more capable coding

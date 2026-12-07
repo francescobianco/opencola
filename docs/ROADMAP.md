@@ -81,6 +81,8 @@ capable coding agent while the rest is built.
 - [x] Shared queue for the local model (`llmq`): machine-wide, per engine,
       slot-aware, lane priorities; live progress in the panel.
 - [ ] Join the queue from the TUI and OCP sessions too.
+- [x] Transcripts of every session in `.opencola/transcripts/`, with tool
+      cost attribution; `opencola audit`. See [AUDIT.md](AUDIT.md).
 - [ ] Thread selection: an oracle chooses between continuing and switching
       to another open thread from the notes.
 

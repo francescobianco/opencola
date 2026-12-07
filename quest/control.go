@@ -183,10 +183,12 @@ func (c *control) handle(cl *client, kind, text, from string) {
 			return
 		}
 		r.addGuidance(from, text)
+		r.Transcript.Event("operator", map[string]any{"from": from, "kind": "say", "text": text})
 		c.broadcast(Event{"type": "message", "from": from, "text": text})
 		go c.reply(from, text)
 	case "direct":
 		r.setDirection(strings.TrimSpace(text))
+		r.Transcript.Event("operator", map[string]any{"from": from, "kind": "direct", "text": text})
 		c.broadcast(Event{"type": "direction", "text": r.Quest.Direction(), "from": from})
 	case "pause":
 		r.setPaused(true)
@@ -226,6 +228,7 @@ func (c *control) reply(from, text string) {
 		return
 	}
 	answer := strings.TrimSpace(res.Text)
+	r.Transcript.Event("chat_reply", map[string]any{"to": from, "secs": res.Seconds, "text": answer})
 	r.recordChat("quest", answer)
 	c.broadcast(Event{"type": "reply", "to": from, "text": answer, "seconds": res.Seconds})
 }

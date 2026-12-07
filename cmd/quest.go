@@ -15,6 +15,7 @@ import (
 	"github.com/francescobianco/opencola/llmq"
 	"github.com/francescobianco/opencola/provider"
 	"github.com/francescobianco/opencola/quest"
+	"github.com/francescobianco/opencola/transcript"
 )
 
 const questUsage = `Usage:
@@ -248,9 +249,30 @@ func runQuest(workspace string, opts questOptions) error {
 	var main provider.Provider = engine
 	baseURL := normalizeProviderBaseURL(setup.active.Provider, setup.active.BaseURL)
 	slots := max(engineSlots(baseURL), 1)
+	rec, err := transcript.Open(workspace, "quest", q.Name, map[string]any{
+		"version": version, "provider": engine.Name(), "model": engine.ModelName(), "base_url": baseURL,
+		"slots": slots, "mission": q.Mission(), "branch": q.Branch(), "max_steps": opts.steps,
+	})
+	if err != nil {
+		fmt.Printf("transcript unavailable: %v\n", err)
+	} else {
+		fmt.Printf("transcript: %s\n", rec.Path())
+		defer rec.Close(map[string]any{"cycles": q.State().Cycles})
+	}
 	if gate, err := llmq.New(engine, baseURL, slots, q.Name, workspace); err != nil {
 		fmt.Printf("shared queue unavailable: %v\n", err)
 	} else {
+		gate.OnDone = func(t llmq.Ticket, err error) {
+			fields := map[string]any{
+				"lane": t.Lane, "queued_s": secondsBetween(t.Queued, t.Started), "run_s": secondsBetween(t.Started, time.Now()),
+				"ttft_s": secondsBetween(t.Started, t.FirstToken), "prompt_tokens": t.PromptTotal, "cached_tokens": t.PromptCached,
+				"generated": t.Generated, "slot": t.Slot,
+			}
+			if err != nil {
+				fields["error"] = err.Error()
+			}
+			rec.Event("engine_call", fields)
+		}
 		main = gate
 		fmt.Printf("queue: %d slot(s), shared with the other quests on this engine\n", slots)
 	}
@@ -262,13 +284,14 @@ func runQuest(workspace string, opts questOptions) error {
 			ag.SetSystemPrompt(systemPrompt())
 			return ag
 		},
-		Router:    lanes.NewRouter(main),
-		Out:       os.Stdout,
-		MaxSteps:  opts.steps,
-		Pause:     opts.pause,
-		MaxCycles: opts.cycles,
-		NoPush:    opts.noPush,
-		PushEvery: opts.pushEvery,
+		Router:     lanes.NewRouter(main),
+		Out:        os.Stdout,
+		MaxSteps:   opts.steps,
+		Pause:      opts.pause,
+		MaxCycles:  opts.cycles,
+		NoPush:     opts.noPush,
+		Transcript: rec,
+		PushEvery:  opts.pushEvery,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -347,4 +370,11 @@ func compactLines(s string, n int) string {
 		lines = append(lines[:n], "…")
 	}
 	return strings.Join(lines, "\n")
+}
+
+func secondsBetween(a, b time.Time) float64 {
+	if a.IsZero() || b.IsZero() || b.Before(a) {
+		return 0
+	}
+	return float64(b.Sub(a).Milliseconds()) / 1000
 }

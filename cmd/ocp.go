@@ -7,6 +7,7 @@ import (
 	"github.com/francescobianco/opencola/agent"
 	"github.com/francescobianco/opencola/ocp"
 	"github.com/francescobianco/opencola/provider"
+	"github.com/francescobianco/opencola/transcript"
 )
 
 // runOCPMode serves the OpenCola Control Protocol on stdin/stdout, so that
@@ -32,6 +33,12 @@ func runOCPMode(detect, resume bool) error {
 			persist.prepare(main, baseURL)
 		}
 		cfg.Main = main
+		if cwd, err := os.Getwd(); err == nil {
+			if w, err := transcript.Open(cwd, "ocp", "", map[string]any{"version": version, "provider": main.Name(), "model": main.ModelName(), "base_url": baseURL, "ctx": ctxSize}); err == nil {
+				cfg.Transcript = w
+				defer w.Close(nil)
+			}
+		}
 		cfg.Engine = ocp.Engine{
 			Provider: main.Name(),
 			Model:    main.ModelName(),

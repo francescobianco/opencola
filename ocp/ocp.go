@@ -18,6 +18,7 @@ import (
 	"github.com/francescobianco/opencola/agent"
 	"github.com/francescobianco/opencola/lanes"
 	"github.com/francescobianco/opencola/provider"
+	"github.com/francescobianco/opencola/transcript"
 )
 
 // ProtocolVersion is bumped on incompatible changes.
@@ -48,6 +49,8 @@ type Config struct {
 	BeforeExit func()
 	// Resumed describes a conversation restored at startup, for readyok.
 	Resumed *Resumed
+	// Transcript records the session (nil: none).
+	Transcript *transcript.Writer
 }
 
 // Resumed reports a conversation restored with --continue.
@@ -281,6 +284,9 @@ func (s *Server) startJob(lane, rest string) {
 		cancel()
 
 		out := map[string]any{"id": hdr.ID, "lane": lane, "ok": err == nil, "wall_seconds": round2(time.Since(started).Seconds())}
+		defer func() {
+			s.cfg.Transcript.Event("ocp_job", map[string]any{"request": json.RawMessage(payload), "result": out})
+		}()
 		if err != nil {
 			if ctx.Err() != nil {
 				out["error"] = "cancelled"
@@ -442,7 +448,7 @@ func (s *Server) runTask(ctx context.Context, id, prompt string) (any, error) {
 		hooks.OnContent = func(d string) { event(map[string]any{"type": "token", "text": d}) }
 		hooks.OnReasoning = func(d string) { event(map[string]any{"type": "reasoning_token", "text": d}) }
 	}
-	text, err := s.cfg.Agent.RunWithHooks(ctx, prompt, hooks)
+	text, err := s.cfg.Agent.RunWithHooks(ctx, prompt, s.cfg.Transcript.Hooks(prompt, hooks))
 	if err == nil && s.cfg.AfterTask != nil {
 		s.cfg.AfterTask()
 	}

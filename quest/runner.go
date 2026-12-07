@@ -17,6 +17,7 @@ import (
 	"github.com/francescobianco/opencola/agent"
 	"github.com/francescobianco/opencola/lanes"
 	"github.com/francescobianco/opencola/provider"
+	"github.com/francescobianco/opencola/transcript"
 )
 
 // Runner drives a quest cycle after cycle.
@@ -36,6 +37,8 @@ type Runner struct {
 	NotesLimit int           // characters of notes kept between cycles
 	History    int           // recent cycles shown in the brief
 	NoControl  bool          // don't open the control socket
+	// Transcript records the run (nil: none). See package transcript.
+	Transcript *transcript.Writer
 
 	mu       sync.Mutex // state.json, guidance, chat, pause
 	ctl      *control
@@ -387,7 +390,9 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 	ag.SetMaxSteps(r.MaxSteps)
 
 	var cs cycleStats
-	text, runErr := ag.RunWithHooks(ctx, r.Brief(n, guidance), agent.RunHooks{
+	brief := r.Brief(n, guidance)
+	r.Transcript.Event("cycle_start", map[string]any{"cycle": n, "guidance": guidance, "brief_chars": len(brief)})
+	text, runErr := ag.RunWithHooks(ctx, brief, r.Transcript.Hooks(brief, agent.RunHooks{
 		OnCallEnd: func(step int, resp provider.Response, secs float64) {
 			cs.calls++
 			cs.prompt += resp.Usage.PromptTokens
@@ -407,7 +412,7 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 			r.logf("  ⚒ %s %s", call.Name, compact(call.Arguments, 100))
 			r.activity(fmt.Sprintf("cycle %d: %s %s", n, call.Name, compact(call.Arguments, 60)))
 		},
-	})
+	}))
 	elapsed := time.Since(start)
 	changed := changedFiles(before, gitStatus(q.Workspace))
 
@@ -430,6 +435,7 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 		return runErr
 	}
 	rep := ParseReport(text)
+	r.Transcript.Event("report", map[string]any{"cycle": n, "done": rep.Done, "result": rep.Result, "next": rep.Next, "files": changed, "secs": elapsed.Seconds(), "calls": cs.calls})
 
 	r.activity(fmt.Sprintf("cycle %d: judging progress", n))
 	progress, madeProgress := "unknown", false
@@ -442,6 +448,7 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 			progress += fmt.Sprintf(" (%.2f)", *res.Confidence)
 		}
 		madeProgress = res.Answer == "yes"
+		r.Transcript.Event("oracle", map[string]any{"cycle": n, "question": "progress", "answer": res.Answer, "confidence": res.Confidence})
 	}
 
 	r.activity(fmt.Sprintf("cycle %d: updating notes", n))
@@ -452,6 +459,7 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 		Thinking:  boolPtr(false),
 	}); err == nil && strings.TrimSpace(notes.Text) != "" {
 		_ = q.saveNotes(truncate(notes.Text, r.NotesLimit))
+		r.Transcript.Event("notes", map[string]any{"cycle": n, "chars": len(notes.Text), "text": notes.Text})
 	}
 
 	operator := ""
@@ -480,6 +488,7 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 	r.logf("  done:     %s\n  result:   %s\n  next:     %s\n  progress: %s · %d files changed · %s",
 		compact(rep.Done, 200), compact(rep.Result, 200), compact(rep.Next, 200), progress, len(changed), elapsed.Round(time.Second))
 	r.activity(fmt.Sprintf("cycle %d finished", n))
+	r.Transcript.Event("cycle_end", map[string]any{"cycle": n, "secs": time.Since(start).Seconds(), "progress": progress})
 	return nil
 }
 
@@ -555,6 +564,7 @@ func (r *Runner) checkpoint(n int, summary string) {
 	q := r.Quest
 	r.activity(fmt.Sprintf("cycle %d: committing", n))
 	committed, err := q.commitAll(fmt.Sprintf("quest(%s): cycle %d: %s", q.Name, n, summary))
+	r.Transcript.Event("commit", map[string]any{"cycle": n, "committed": committed, "error": errString(err)})
 	if err != nil {
 		r.logf("  commit failed: %v", err)
 		return
@@ -566,7 +576,10 @@ func (r *Runner) checkpoint(n int, summary string) {
 		return
 	}
 	r.activity(fmt.Sprintf("cycle %d: pushing %s", n, q.Branch()))
-	if err := q.push(); err != nil {
+	pushStart := time.Now()
+	err = q.push()
+	r.Transcript.Event("push", map[string]any{"cycle": n, "secs": time.Since(pushStart).Seconds(), "error": errString(err)})
+	if err != nil {
 		r.logf("  push failed: %v", err)
 		r.updateLive(func(s *State) { s.PushErr = err.Error() })
 		return
@@ -616,3 +629,10 @@ func listOrNone(xs []string) string {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}

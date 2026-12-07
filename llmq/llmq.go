@@ -92,6 +92,9 @@ type Gate struct {
 
 	mu   sync.Mutex
 	last *Ticket // the most recent finished call
+
+	// OnDone, when set, receives every finished call (for transcripts).
+	OnDone func(t Ticket, err error)
 }
 
 // New returns a gate over p for the engine at baseURL with the given number
@@ -121,6 +124,7 @@ type call struct {
 	lock *os.File
 	stop chan struct{}
 	done chan struct{}
+	err  error
 }
 
 func (c *call) update(change func(*Ticket)) {
@@ -228,7 +232,11 @@ func (c *call) release() {
 	c.mu.Unlock()
 	c.g.mu.Lock()
 	c.g.last = &t
+	onDone := c.g.OnDone
 	c.g.mu.Unlock()
+	if onDone != nil {
+		onDone(t, c.err)
+	}
 	_ = os.Remove(c.path)
 	if c.lock != nil {
 		unlock(c.lock)
@@ -285,6 +293,7 @@ func (g *Gate) Chat(ctx context.Context, msgs []provider.Message, tools []provid
 	}
 	defer c.release()
 	resp, err := g.inner.Chat(ctx, msgs, tools, c.handler(h))
+	c.err = err
 	c.update(func(t *Ticket) {
 		if resp.Usage.CompletionTokens > 0 {
 			t.Generated = resp.Usage.CompletionTokens
@@ -307,6 +316,7 @@ func (g *Gate) Complete(ctx context.Context, req provider.CompletionRequest) (pr
 	}
 	defer c.release()
 	res, err := cp.Complete(ctx, req)
+	c.err = err
 	c.update(func(t *Ticket) {
 		t.Generated = res.Usage.CompletionTokens
 		t.PromptTotal, t.PromptCached, t.PromptDone = res.Usage.PromptTokens, res.Usage.CachedTokens, res.Usage.PromptTokens

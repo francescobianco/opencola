@@ -13,6 +13,7 @@ import (
 	"github.com/francescobianco/opencola/config"
 	"github.com/francescobianco/opencola/provider"
 	"github.com/francescobianco/opencola/tools"
+	"github.com/francescobianco/opencola/transcript"
 	"golang.org/x/term"
 )
 
@@ -39,6 +40,9 @@ func Run() error {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "panel" {
 		return runPanel(os.Args[2:])
+	}
+	if len(os.Args) > 1 && os.Args[1] == "audit" {
+		return runAudit(os.Args[2:])
 	}
 	opts, err := parseArgs(os.Args[1:])
 	if err != nil {
@@ -121,6 +125,7 @@ func printUsage() {
 	fmt.Println("  opencola [flags] [prompt]")
 	fmt.Println("  opencola quest <name> [\"<objective>\"]   endless work, pushed forward cycle by cycle (opencola quest --help)")
 	fmt.Println("  opencola panel [--listen host:port]       web panel of the quests on this machine (default 127.0.0.1:9903)")
+	fmt.Println("  opencola audit [file|dir]                 summarize transcripts in .opencola/transcripts (cost of tools, prefill, cache)")
 	fmt.Println()
 	fmt.Println("Flags:")
 	fmt.Println("  --cwd <dir>     working directory (default: current dir)")
@@ -192,6 +197,7 @@ var spinnerBuffer = []byte(spinnerSeed)
 var terminalMu sync.Mutex
 
 type TUI struct {
+	transcript  *transcript.Writer // session transcript in .opencola/transcripts
 	ag          *agent.Agent
 	cfg         *config.Config
 	cfgPath     string
@@ -362,12 +368,14 @@ func runAgentMode(initialPrompt string, detect, resume bool) error {
 		tui.enableSpinner()
 		tui.beginRun()
 		started := time.Now()
-		output, err := tui.ag.RunWithHooks(tui.ctx, line, agent.RunHooks{
+		rec := tui.transcriptWriter()
+		output, err := tui.ag.RunWithHooks(tui.ctx, line, rec.Hooks(line, agent.RunHooks{
 			OnLog:       tui.renderEventLog,
 			OnContent:   func(d string) { tui.streamWrite(d, 2) },
 			OnReasoning: func(d string) { tui.streamWrite(d, 1) },
 			OnUsage:     tui.recordUsage,
-		})
+		}))
+		rec.Event("run_end", map[string]any{"secs": time.Since(started).Seconds(), "error": errText(err), "answer": transcript.Clip(output)})
 		tui.disableSpinner()
 		tui.endStreamLine()
 		if err != nil {
@@ -386,7 +394,36 @@ func runAgentMode(initialPrompt string, detect, resume bool) error {
 	}
 
 	tui.saveEngineCache()
+	tui.transcript.Close(nil)
 	return nil
+}
+
+// transcriptWriter opens the session transcript at the first prompt, when
+// the model is known.
+func (t *TUI) transcriptWriter() *transcript.Writer {
+	if t.transcript != nil {
+		return t.transcript
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil
+	}
+	info := map[string]any{"version": version}
+	if p := t.ag.Provider(); p != nil {
+		info["provider"], info["model"] = p.Name(), p.ModelName()
+	}
+	w, err := transcript.Open(cwd, "tui", "", info)
+	if err == nil {
+		t.transcript = w
+	}
+	return t.transcript
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func (t *TUI) renderInitialLayout(showBanner bool) {

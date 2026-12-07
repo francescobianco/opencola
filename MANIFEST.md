@@ -264,6 +264,13 @@ Benchmarks are scripts that drive OpenCola through OCP:
 finding is recorded with its setup in [docs/TUNING.md](docs/TUNING.md),
 newest first.
 
+**Transcripts.** Every session is recorded in the project's
+`.opencola/transcripts/` (ignored by git). Each model call carries new tokens,
+prefill and decode seconds, and queue wait. Each tool result carries its
+attributed prefill cost. `opencola audit` reports where the time goes, so
+patterns that only hurt on slow machines (a large listing, a re-read file, a
+lost cache) become visible and fixable ([docs/AUDIT.md](docs/AUDIT.md)).
+
 ## 11. What OpenCola is not
 
 - **Not a cloud client first.** Remote providers work through the same
