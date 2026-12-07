@@ -40,11 +40,17 @@ When the agent and the model share a machine, the harness can:
   not during them, and watches memory pressure.
 - **Manage the model's lifecycle.** It can start, warm up, switch and unload
   the inference engine as part of the session.
+- **Squeeze slow models.** It stays useful at 5 tokens per second on modest
+  hardware. *Oracle mode* asks short, constrained questions whose answers
+  are a few tokens, alongside the main working prompt. Parallel inference
+  lanes, overlap between inference and tools, swappable context packs and an
+  optional small decision model make the most of every token.
 - **Stay private and offline.** Your code never leaves the machine and nothing
   is billed per token. It works on a plane.
 
-The full rationale is in [docs/MISSION.md](docs/MISSION.md). The plan to get
-there is in [docs/ROADMAP.md](docs/ROADMAP.md).
+The full rationale is in [docs/MISSION.md](docs/MISSION.md). The design for slow
+models is in [docs/ORACLE.md](docs/ORACLE.md), and the plan to get there is in
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Status
 
@@ -150,7 +156,7 @@ session/         conversation history
 tools/           read_file, write_file, exec
 config/          JSON and .env config loading
 tests/           tmux-based TUI tests, captures and fixtures
-docs/            mission, roadmap, archived design notes
+docs/            mission, oracle-mode design, roadmap, archived notes
 ```
 
 ## License

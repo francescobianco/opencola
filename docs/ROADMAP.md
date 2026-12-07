@@ -39,7 +39,29 @@ dependency, not by date.
 - [ ] Metrics: prompt tokens processed and cached tokens reused per turn,
       plus time to first token.
 
-## Phase 3: Filesystem-native tools
+## Phase 3: Oracle mode and parallel lanes
+
+Design: [ORACLE.md](ORACLE.md).
+
+- [ ] Internal scheduler with lanes (main, oracle, decision, tool workers),
+      priorities and preemption.
+- [ ] Concurrent requests to the engine using parallel slots
+      (llama.cpp `--parallel`), with slot count tuned to the machine.
+- [ ] Oracle primitive: constrained choices, `max_tokens` cap, logprob
+      confidence, escalation when uncertain.
+- [ ] First oracles: relevant file / symbol, next action, "did the change
+      work?", "is the plan off track?".
+- [ ] Streamed tool calls, so tools start before the answer is complete.
+- [ ] Prefetch of likely files during generation, and use of idle inference
+      time during builds and tests.
+- [ ] Context packs (brief, plan, excerpts, history, project summary),
+      saved and restored as KV-cache states.
+- [ ] Optional decision model next to the main model, also used as the
+      speculative-decoding draft.
+- [ ] Benchmark: time to task completion at 5 tok/s, single lane compared
+      with oracle and parallel lanes.
+
+## Phase 4: Filesystem-native tools
 
 - [ ] File-state tracking (mtime + hash): resend only diffs of files the model
       has already seen.
@@ -48,7 +70,7 @@ dependency, not by date.
 - [ ] Edit tool based on precise replacements, not whole-file rewrites.
 - [ ] Tool output truncation and summarization tuned to small context windows.
 
-## Phase 4: Hardware awareness and lifecycle
+## Phase 5: Hardware awareness and lifecycle
 
 - [ ] Optionally start, stop and warm the engine from OpenCola.
 - [ ] Detect CPU, RAM and GPU / VRAM, and suggest a model size, quantization
@@ -56,7 +78,7 @@ dependency, not by date.
 - [ ] Defer heavy tool runs (builds, tests) while generation is in progress.
 - [ ] Unload the model when idle and reload it on the next prompt.
 
-## Phase 5: Small-model reliability
+## Phase 6: Small-model reliability
 
 - [ ] Grammar / JSON-schema constrained tool calls.
 - [ ] Speculative decoding with a draft model, when the engine supports it.

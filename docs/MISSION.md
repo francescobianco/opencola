@@ -92,11 +92,39 @@ harness uses them to make small models dependable at tool use.
 Code never leaves the machine. Nothing is billed per token. The agent works
 without a network.
 
+## Squeezing slow models
+
+OpenCola must deliver real work even from a **slow model on modest hardware**.
+The target is 5 tokens per second with a small context window. It gets there
+by managing prompts and parallelism better, not by asking for a bigger GPU:
+
+- **Oracle mode.** Short, constrained questions whose answers are a few
+  tokens, often one. They steer the work, so the main prompt doesn't have to
+  reason through every decision in long free text.
+- **Parallel lanes.** Several inference requests run at once: the main working
+  prompt, oracle questions and a decision lane. Generation is
+  memory-bandwidth bound, so a few parallel sequences cost little more than
+  one.
+- **Inference and tools overlap.** Tools start as soon as a call is streamed.
+  Files are prefetched while the model generates, and idle inference time
+  during builds and tests is put to use.
+- **Interchangeable contexts.** Prompts are assembled from context packs
+  that are saved and restored as KV-cache states, so a small window can
+  serve a large task.
+- **A decision model.** An optional small model, driven by the harness with
+  constrained prompts, makes the fast, frequent decisions. It can also serve
+  as the draft model for speculative decoding.
+
+The design is in [ORACLE.md](ORACLE.md).
+
 ## Principles
 
 - **Same machine first.** Every feature is judged by whether it makes the
   single-machine setup faster, leaner or more reliable. Remote endpoints keep
   working through the OpenAI-compatible provider, but they aren't the target.
+- **Every token counts.** Assume the model is slow and the context is small.
+  Spend generated and processed tokens where they matter most, and keep the
+  engine busy with useful work.
 - **Minimal.** A small pure-Go binary. Few dependencies. No browser, no
   daemon you didn't ask for.
 - **Engine-agnostic, engine-aware.** Work with any OpenAI-compatible local
