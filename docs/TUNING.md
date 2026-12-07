@@ -7,6 +7,51 @@ given machine, model and engine configuration.
 
 ---
 
+## 2026-12-07: H1, one slot vs four slots
+
+**Setup.** As below. Compared `-np 1` with `-np 4 -kvu` (unified KV cache: each
+slot can use the full 64K window). Measured with `tests/tools/ocp_bench.py`,
+2 rounds each. Scenarios: four short lanes sent together; one 128-token
+generation; four 128-token generations sent together (`infer`, thinking off).
+
+| Scenario | `-np 1` | `-np 4 -kvu` | Change |
+|---|---|---|---|
+| 4 short lanes together, wall | 6.25 / 5.08 s | 8.05 (cold) / 4.13 s | about −20% warm |
+| 1 generation, wall | 7.57 / 7.44 s | 8.88 / 8.94 s | **+18% slower** |
+| 4 generations together, wall | 30.1 / 29.8 s | 20.2 / 21.9 s | **−30%** |
+| 4 generations, total decode | 17.0 / 17.2 tok/s | 25.4 / 23.4 tok/s | **+40%** |
+| 4 generations, decode per stream | 19.4–22.0 tok/s | 6.9–9.5 tok/s | ÷2.5 |
+| Free RAM during the run | about 2 GB | 0–1 GB | tighter |
+
+All answers were identical in both configurations.
+
+### Conclusions
+
+- **H1 is confirmed for total throughput, not for latency.** Four parallel
+  streams give 40% more tokens per second in total. But each stream runs at
+  less than half speed, and a lone request is about 18% slower. This matches
+  the note in yoga-ai's `model.sh` ("NP>1: decode collapses"), which was about
+  a single agent's speed.
+- **Short lanes gain little.** They are bound by prefill, which is
+  compute-bound and does not batch for free.
+- **Implication for the scheduler:** parallel slots don't make the main lane
+  faster. The main task should keep the engine to itself while it generates.
+  Oracles and predictions belong in the gaps: during tool runs, while the user
+  reads, or batched together when several are pending. The interleaving
+  described in [ORACLE.md](ORACLE.md#overlapping-inference-and-tool-time)
+  matters more than raw parallelism on this machine.
+- **Recommended engine config for now: `-np 1`.** Revisit once the
+  scheduler can keep several lanes busy, or with a separate small decision
+  model (H5).
+
+### Next experiments
+
+- **H2** (oracle calls evict the task's KV cache with one slot) is now the
+  most important open question, because the conclusion above puts oracles
+  between task steps on the same slot.
+- **H6: `-np 2` as a middle ground.** One slot for the main lane and one for
+  short lanes. Measure main-lane decode while an oracle runs alongside.
+
 ## 2026-12-07: first OCP session on qwen4-35b-a3b-yoga
 
 **Setup.** llama.cpp `llama-server` on the same machine, model
