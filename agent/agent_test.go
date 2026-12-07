@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/francescobianco/opencola/provider"
@@ -147,5 +148,23 @@ func TestConversationIsAppendOnly(t *testing.T) {
 				t.Fatalf("call %d rewrote message %d: %+v -> %+v", i, j, a, b)
 			}
 		}
+	}
+}
+
+func TestLastStepIsAnnounced(t *testing.T) {
+	call := provider.Response{ToolCalls: []provider.ToolCall{{ID: "1", Name: "echo", Arguments: "{}"}}}
+	p := &scriptedProvider{responses: []provider.Response{call, call, {Content: "DONE: x"}}}
+	a := New(p, []tools.Tool{echoTool{name: "echo"}})
+	a.SetMaxSteps(3)
+	out, err := a.Run(context.Background(), "go")
+	if err != nil || out != "DONE: x" {
+		t.Fatalf("out %q err %v", out, err)
+	}
+	last := p.calls[2][len(p.calls[2])-1]
+	if !strings.Contains(last.Content, LastStepNote) || strings.Contains(p.calls[1][len(p.calls[1])-1].Content, LastStepNote) {
+		t.Fatalf("note placement: %q", last.Content)
+	}
+	if len(p.toolNames[2]) != 1 {
+		t.Fatal("tool list must stay identical on the last step")
 	}
 }

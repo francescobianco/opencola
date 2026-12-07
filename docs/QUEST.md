@@ -37,6 +37,9 @@ its own **mission branch**, `quest/<name>`:
 - **Visible to the model.** The brief tells it the branch, that its work is
   committed and pushed, and not to switch branches or rewrite history.
 
+To work directly on an existing branch, such as `main`, start or resume the
+quest with `--branch main`. The choice is saved in `quest.json`.
+
 So a quest can be followed from anywhere: `git log origin/quest/<name>`, or
 the branch on GitHub, shows one commit per cycle with the journal growing
 inside.
@@ -117,6 +120,7 @@ opencola panel [--listen host:port]   web panel, default 127.0.0.1:9903
 --pause <dur>   rest between cycles: 30s, 5m, 1h (default 0)
 --cycles <n>    stop after n cycles in this run (default: never)
 --no-push       commit after each cycle, but never push
+--branch <name> work on this branch instead of quest/<name>, e.g. main (remembered)
 --push-every <n> push every n cycles (default 1)
 --no-detect     don't look for a local engine
 ```

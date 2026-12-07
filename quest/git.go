@@ -41,8 +41,26 @@ func RepoRoot(dir string) (string, error) {
 	return root, nil
 }
 
-// Branch is the quest's mission branch.
-func (q *Quest) Branch() string { return "quest/" + q.Name }
+// Branch is the quest's mission branch: quest/<name> unless set otherwise.
+func (q *Quest) Branch() string {
+	if q.BranchName != "" {
+		return q.BranchName
+	}
+	return "quest/" + q.Name
+}
+
+// SetBranch changes the branch the quest works on, from its next start.
+func (q *Quest) SetBranch(branch string) error {
+	branch = strings.TrimSpace(branch)
+	if branch == "" || strings.ContainsAny(branch, " ~^:?*[\\") || strings.HasPrefix(branch, "-") {
+		return fmt.Errorf("invalid branch name %q", branch)
+	}
+	q.BranchName = branch
+	if branch == "quest/"+q.Name {
+		q.BranchName = ""
+	}
+	return writeJSON(filepath.Join(q.dir(), questFile), q)
+}
 
 // Mission is the quest's definition: QUEST.md when the repository has one,
 // otherwise the objective it was started with.

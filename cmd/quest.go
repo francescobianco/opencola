@@ -44,6 +44,7 @@ Flags (running):
   --pause <dur>     rest between cycles, e.g. 30s, 5m (default 0)
   --cycles <n>      stop after n cycles in this run (default: never)
   --no-push         commit after each cycle but never push
+  --branch <name>   work on this branch instead of quest/<name>, e.g. main (remembered)
   --push-every <n>  push the mission branch every n cycles (default 1)
   --no-detect       don't look for a local engine
 
@@ -57,6 +58,7 @@ type questOptions struct {
 	steps, cycles   int
 	pause           time.Duration
 	noPush          bool
+	branch          string
 	pushEvery       int
 	detect          bool
 }
@@ -113,6 +115,12 @@ func runQuestCommand(args []string) error {
 			// always on now; accepted for old scripts
 		case "--no-push":
 			opts.noPush = true
+		case "--branch":
+			v, err := next()
+			if err != nil {
+				return err
+			}
+			opts.branch = v
 		case "--push-every":
 			v, err := next()
 			if err != nil {
@@ -236,6 +244,12 @@ func runQuest(workspace string, opts questOptions) error {
 	}
 	if q.State().Running() {
 		return fmt.Errorf("quest %s is already running (pid %d)", q.Name, q.State().PID)
+	}
+	if opts.branch != "" && opts.branch != q.Branch() {
+		if err := q.SetBranch(opts.branch); err != nil {
+			return err
+		}
+		fmt.Printf("quest %s now works on branch %s\n", q.Name, q.Branch())
 	}
 
 	setup := resolveEndpoint(opts.detect)

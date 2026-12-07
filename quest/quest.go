@@ -23,10 +23,12 @@ import (
 
 // Quest is the definition of an endless objective.
 type Quest struct {
-	Name      string    `json:"name"`
-	Objective string    `json:"objective"`
-	Workspace string    `json:"workspace"`
-	Created   time.Time `json:"created"`
+	Name      string `json:"name"`
+	Objective string `json:"objective"`
+	// BranchName is the branch the quest works on; empty means quest/<name>.
+	BranchName string    `json:"branch,omitempty"`
+	Workspace  string    `json:"workspace"`
+	Created    time.Time `json:"created"`
 }
 
 // State is the running record of a quest.

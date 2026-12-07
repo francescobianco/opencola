@@ -116,6 +116,10 @@ type RunHooks struct {
 	OnToolResult func(step int, call provider.ToolCall, output string, failed bool, seconds float64)
 }
 
+// LastStepNote is appended to the tool results before the last allowed model
+// call.
+const LastStepNote = "[OpenCola: you have one model call left. Do not call any tool: give your final answer now, including what remains to be done.]"
+
 // DefaultMaxSteps bounds the number of model calls in one run, so a model
 // stuck in a tool loop cannot run forever.
 const DefaultMaxSteps = 50
@@ -193,6 +197,14 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 				ToolCallID: tc.ID,
 				Content:    output,
 			})
+		}
+		// Warn before the last call, so the run ends with an answer instead
+		// of being lost at the step limit. The note is appended to the last
+		// tool result: the tool list stays identical and the prompt prefix
+		// stays cached.
+		if step == a.maxSteps-1 {
+			last := &a.session.Messages[len(a.session.Messages)-1]
+			last.Content += "\n\n" + LastStepNote
 		}
 	}
 

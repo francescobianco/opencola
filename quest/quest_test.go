@@ -225,3 +225,33 @@ func TestMissionBranchQuestFileAndPush(t *testing.T) {
 		t.Fatal("QUEST.md not re-read")
 	}
 }
+
+func TestQuestOnMainBranch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	gitInit(t, dir)
+	git(dir, "branch", "-M", "main")
+	q, _ := Create(dir, "m", "objective")
+	if err := q.SetBranch("main"); err != nil {
+		t.Fatal(err)
+	}
+	q, _ = Load(dir, "m")
+	if q.Branch() != "main" {
+		t.Fatalf("branch %q not remembered", q.Branch())
+	}
+	m := &cycleModel{dir: dir}
+	r := &Runner{Quest: q, NewAgent: func() *agent.Agent { return agent.New(m, []tools.Tool{tools.WriteFileTool{}}) },
+		Router: lanes.NewRouter(m), MaxCycles: 1, NoControl: true}
+	if err := r.Run(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := git(dir, "rev-parse", "--abbrev-ref", "HEAD"); b != "main" {
+		t.Fatalf("on %q", b)
+	}
+	if log, _ := git(dir, "log", "--oneline", "main"); !strings.Contains(log, "quest(m): cycle 1") {
+		t.Fatalf("main log:\n%s", log)
+	}
+	if err := q.SetBranch("bad name"); err == nil {
+		t.Fatal("accepted an invalid branch")
+	}
+}
