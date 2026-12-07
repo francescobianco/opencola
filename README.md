@@ -1,28 +1,63 @@
-O P E N C O L A   v 2 . 0 . 0
-        Minimal coding agent harness
-             for the Freebuff CLI
-             by Francesco Bianco
-
-OpenCola keeps the minimal philosophy of pi: a small pure-Go terminal client
-with a prompt line, history, tab completion and a status bar. But instead of
-paying for models, it pilots the **Freebuff CLI** — a Go-managed pty wraps
-`freebuff`, relays its screen byte-for-byte, and injects your prompts. You get
-pi-style simplicity and Freebuff's free models.
-
 ```
-┌──────────────────────────────────────────────────────────┐
-│  freebuff (the agent, full UI, fully interactive)        │
-│                                                          │
-│  > add a Makefile target for lint                        │
-│  ✓ found the project, added target, ran it               │
-├──────────────────────────────────────────────────────────┤
-│> your next prompt                          (opencola)    │
-│ OpenCola v2.0.0 · freebuff 0.0.167 · model deepseek/…    │
-└──────────────────────────────────────────────────────────┘
+O P E N C O L A
+   The coding agent for models that run on your own machine.
 ```
 
-Freebuff does all the agent work — context, tools, file edits, model routing —
-so opencola stays tiny: a pty wrapper, a readline, a status bar. Pure Go.
+**OpenCola is a coding agent and harness built for one setup: the LLM runs on
+the same machine you code on.**
+
+We don't just mean "local" as in a GPU box on your LAN or a dedicated inference
+server. We mean the same computer, the same filesystem, the same kernel. Your
+editor, your repo, the agent and the inference engine all share one box.
+
+That changes how a coding agent should work. Most harnesses were designed for
+remote APIs: they treat the model as a service across the network. They
+serialize files into prompts, send whole contexts on every turn, and guess at
+token counts. When the model is a process next door, much of that is
+wasted. OpenCola is designed for that setup from the ground up.
+
+> If your model runs on your machine, OpenCola is the harness to use.
+
+## Why same-machine changes everything
+
+When the agent and the model share a machine, the harness can:
+
+- **Skip the network.** It talks to the inference engine over localhost or a
+  unix socket, and later in-process. Requests have no TLS, no upload and no
+  rate limits.
+- **Keep the context warm.** The harness controls the engine, so it can keep
+  a stable prompt prefix, reuse the KV cache between turns, and save cache
+  slots to disk and restore them between sessions. It doesn't resend and
+  re-process the same 20K tokens on every turn.
+- **Read files where they live.** Tools work directly on the filesystem, use
+  mtimes and diffs, and send the model only what changed. They don't
+  re-upload whole files.
+- **Count tokens exactly.** It uses the engine's own tokenizer instead of
+  estimates, so the context budget of a small local model is used to the last
+  token.
+- **Share the hardware.** The agent knows its tools and the model compete for
+  the same CPU, GPU and RAM. It schedules builds and tests between generations,
+  not during them, and watches memory pressure.
+- **Manage the model's lifecycle.** It can start, warm up, switch and unload
+  the inference engine as part of the session.
+- **Stay private and offline.** Your code never leaves the machine and nothing
+  is billed per token. It works on a plane.
+
+The full rationale is in [docs/MISSION.md](docs/MISSION.md). The plan to get
+there is in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Status
+
+OpenCola is in transition. The same-machine mission is new, and the codebase
+still carries the previous direction, a pilot for the Freebuff CLI. Today:
+
+| Component | State |
+|---|---|
+| Native agent loop (`--api`) | Works. Supports any OpenAI-compatible endpoint, including local servers such as llama.cpp `llama-server`, Ollama, LM Studio and vLLM. |
+| Tools: `read_file`, `write_file`, `exec` | Work. They are basic and not yet optimized for same-machine use. |
+| Freebuff pilot (default mode) | Legacy. It will move behind a flag and then be retired. |
+| VT emulator / headless pilot | Experimental, from the Freebuff era. See [docs/archive](docs/archive/). |
+| Same-machine optimizations | Not built yet. See the [roadmap](docs/ROADMAP.md). |
 
 ## Install
 
@@ -30,83 +65,76 @@ so opencola stays tiny: a pty wrapper, a readline, a status bar. Pure Go.
 git clone https://github.com/francescobianco/opencola.git
 cd opencola
 make build
-
-# the freebuff CLI (once)
-npm install -g freebuff
-freebuff login
 ```
 
-## Quick Start
+Requires Go 1.25+.
+
+## Quick start with a model on this machine
+
+Start any OpenAI-compatible server locally. For example, llama.cpp:
 
 ```bash
-./opencola
-# Ctrl-o        toggle focus between freebuff and the opencola input strip
-# type a prompt, press Enter → sent to freebuff, focus returns to freebuff
-# /help /status /model /quit
+llama-server -m ~/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf --port 8080
 ```
 
-Or launch straight into a task:
+or Ollama:
 
 ```bash
-./opencola "add a Makefile target for lint"
+ollama serve   # listens on http://localhost:11434/v1
 ```
 
-Continue a conversation and pick a directory:
+Point OpenCola at it in `~/.opencolarc`:
 
 ```bash
-./opencola --continue --cwd ~/my-project
+OPENAI_BASE_URL=http://localhost:8080/v1
+OPENAI_MODEL=qwen2.5-coder-7b-instruct
+OPENAI_API_KEY=local      # local servers usually ignore it
 ```
 
-## Commands
+Then run the native agent loop:
+
+```bash
+./opencola --api
+```
+
+## Commands (native agent loop)
 
 | Command | Description |
 |---|---|
-| `<prompt>` + Enter | Send the prompt to freebuff and hand it focus |
-| `Ctrl-o` | Toggle focus between freebuff and the opencola input strip |
-| `/help` | Show pilot commands |
-| `/status` | Show freebuff version, model, focus and cwd |
-| `/model` | Show the active freebuff model |
-| `/quit` | Stop freebuff and exit opencola |
-
-When focus is on freebuff, every key goes to freebuff untouched — use its own
-commands (`/model`, etc.) directly.
-
-## Direct-API Fallback
-
-If the `freebuff` CLI is not installed — or you pass `--api` — opencola falls
-back to its built-in agent loop against any OpenAI-compatible endpoint
-(`/connect`, `/models`, `/model <slug>`, `/reset`, ...). The old behavior is
-preserved for `opencola --api`.
+| `<prompt>` + Enter | Send a task to the agent |
+| `/connect` | Configure a provider |
+| `/models` | List the models available on the endpoint |
+| `/model <slug>` | Switch model |
+| `/reset` | Clear the conversation |
+| `/help` | Show all commands |
+| `/quit` | Exit |
 
 ## Configuration
 
 ```
-~/.config/manicode/settings.json    — freebuff state (model, mode) read by the status bar
-~/.config/opencola/config.json      — direct-API providers (fallback mode)
-~/.opencolarc                       — direct-API .env (fallback mode)
+~/.opencolarc                    .env-style endpoint config (OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_API_KEY)
+~/.config/opencola/config.json   saved providers
+~/.config/opencola/history       prompt history
 ```
 
-## Project Structure
+## Project structure
 
 ```
-cmd/cli.go       — arg parsing, mode dispatch, direct-API TUI
-cmd/pilot.go     — freebuff pty passthrough, chrome overlay, prompt injection
-cmd/input.go     — readline with history, tab completion, arrow keys
-cmd/terminal.go  — terminal size via ioctl
-provider/        — Provider interface + OpenAI SDK implementation (fallback)
-agent/           — agent loop, tool orchestration (fallback)
-config/          — JSON and .env config loading (fallback)
-session/         — conversation message history (fallback)
-tools/           — read_file, write_file, exec tools (fallback)
-tests/           — tmux-based TUI tests with reference captures
+main.go          entry point
+cmd/cli.go       arg parsing, mode dispatch, native agent TUI
+cmd/input.go     readline: history, tab completion, multi-line editing
+cmd/terminal.go  terminal size via ioctl
+cmd/pilot.go     legacy Freebuff pty pilot
+cmd/vt.go        minimal VT screen emulator (headless pilot, experimental)
+agent/           agent loop and tool orchestration
+provider/        Provider interface and OpenAI-compatible implementation
+session/         conversation history
+tools/           read_file, write_file, exec
+config/          JSON and .env config loading
+tests/           tmux-based TUI tests, captures and fixtures
+docs/            mission, roadmap, archived design notes
 ```
-
-## Requirements
-
-- Go 1.25+ to build
-- `freebuff` CLI (npm install -g freebuff) for pilot mode
-- No tmux, no browser, no API key — the wrapper is a Go-managed pty
 
 ## License
 
-MIT
+MIT. By Francesco Bianco.

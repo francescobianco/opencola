@@ -528,7 +528,7 @@ func (r *InputReader) renderLineLocked() {
 
 	lines := strings.Split(string(r.buffer), "\n")
 
-	// Calcola il numero totale di righe visuali (considerando il wrapping)
+	// Compute the total number of visual rows (taking wrapping into account)
 	totalVisualRows := 0
 	visualRowsPerLine := make([]int, len(lines))
 	for i, line := range lines {
@@ -693,14 +693,14 @@ func (r *InputReader) cursorPosition(lines []string, firstLine int, drawStartRow
 		colInLine = 0
 	}
 
-	// Calcola la riga visuale sommando le righe delle linee precedenti
+	// Compute the visual row by summing the rows of the preceding lines
 	row := drawStartRow
 	for i := firstLine; i < lineIndex; i++ {
 		textLen := len([]rune(lines[i]))
 		row += r.visualRowsForLine(textLen, termWidth)
 	}
 
-	// Calcola l'offset nella linea corrente
+	// Compute the offset within the current line
 	if lineIndex >= len(lines) {
 		lineIndex = len(lines) - 1
 		if lineIndex < 0 {
