@@ -44,6 +44,10 @@ func Run() error {
 	if len(os.Args) > 1 && os.Args[1] == "audit" {
 		return runAudit(os.Args[2:])
 	}
+	if len(os.Args) > 1 && os.Args[1] == "env" {
+		fmt.Println(probeEnvironment().Text())
+		return nil
+	}
 	opts, err := parseArgs(os.Args[1:])
 	if err != nil {
 		return err
@@ -126,6 +130,7 @@ func printUsage() {
 	fmt.Println("  opencola quest <name> [\"<objective>\"]   endless work, pushed forward cycle by cycle (opencola quest --help)")
 	fmt.Println("  opencola panel [--listen host:port]       web panel of the quests on this machine (default 127.0.0.1:9903)")
 	fmt.Println("  opencola audit [file|dir]                 summarize transcripts in .opencola/transcripts (cost of tools, prefill, cache)")
+	fmt.Println("  opencola env                              the environment card given to the model (tools present and absent)")
 	fmt.Println()
 	fmt.Println("Flags:")
 	fmt.Println("  --cwd <dir>     working directory (default: current dir)")

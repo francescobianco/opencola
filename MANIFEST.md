@@ -162,6 +162,14 @@ extensions:
 Measured: on the reference engine, the second step of a task reused 454 of
 537 prompt tokens from the cache, and a follow-up turn 548 of 579.
 
+**Facts about the machine are answered before the model asks.** Which
+interpreters and tools exist, in which version, and which do not, is checked
+by OpenCola at the start of every session and quest cycle, in milliseconds,
+and frozen in the system prompt as an environment card (`opencola env`). On
+a slow machine every `which swipl` the model runs costs a step and its
+prefill; the card makes those steps unnecessary. It sits before the project
+file list, so it stays in the cached prefix.
+
 ## 7. Lanes and the decision model
 
 OpenCola puts a model to work in **lanes**:

@@ -310,6 +310,16 @@ func (a *audit) suggest(tools []*toolAgg, repeated []map[string]any) []string {
 			out = append(out, fmt.Sprintf("%s fails %d times out of %d: each failure costs a model step; check its description and arguments.", t.Tool, t.Failed, t.Calls))
 		}
 	}
+	probes, probeSecs := 0, 0.0
+	for _, c := range a.costs {
+		if c.Tool == "exec" && isProbe(c.Args) {
+			probes++
+			probeSecs += c.Seconds
+		}
+	}
+	if probes > 0 {
+		out = append(out, fmt.Sprintf("The model probed the environment %d times (which, command -v, --version, looking for binaries), costing %.0fs of prefill plus a model step each: the environment card in the system prompt should answer these; check what it misses.", probes, probeSecs))
+	}
 	listing := 0.0
 	n := 0
 	for _, c := range a.costs {
@@ -375,4 +385,14 @@ func printAudit(r map[string]any) {
 			fmt.Printf("  - %s\n", x)
 		}
 	}
+}
+
+// isProbe tells whether a shell command only asks what is installed.
+func isProbe(args string) bool {
+	for _, p := range []string{"which ", "command -v", "type -p", "--version", " -v\"", "ls /opt/homebrew", "ls /usr/local/bin", "brew list", "whereis "} {
+		if strings.Contains(args, p) {
+			return true
+		}
+	}
+	return false
 }

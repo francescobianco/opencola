@@ -277,11 +277,20 @@ func runQuest(workspace string, opts questOptions) error {
 		fmt.Printf("queue: %d slot(s), shared with the other quests on this engine\n", slots)
 	}
 
+	// Each cycle re-checks the machine (installed tools, project files)
+	// without the model; the card is logged whenever it changes.
+	lastEnv := ""
 	runner := &quest.Runner{
 		Quest: q,
 		NewAgent: func() *agent.Agent {
+			card := probeEnvironment()
+			env := card.Text()
+			if env != lastEnv {
+				rec.Event("environment", map[string]any{"text": env})
+				lastEnv = env
+			}
 			ag := agent.New(main, defaultTools())
-			ag.SetSystemPrompt(systemPrompt())
+			ag.SetSystemPrompt(systemPromptFor(workspace, card))
 			return ag
 		},
 		Router:     lanes.NewRouter(main),

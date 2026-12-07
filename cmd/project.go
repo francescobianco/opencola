@@ -34,15 +34,25 @@ func systemPrompt() string {
 		if err != nil {
 			cwd = "."
 		}
-		systemPromptText = "You are OpenCola, a coding agent running on the user's own machine, next to the model that powers you.\n" +
-			"Working directory: " + cwd + "\n" +
-			"Use the tools to inspect and change files and to run shell commands. " +
-			"Read only what you need, prefer small targeted changes, and keep answers short and concrete."
-		if summary := projectSummary(cwd, summaryMaxFiles, summaryMaxBytes); summary != "" {
-			systemPromptText += "\n\n" + summary
-		}
+		systemPromptText = systemPromptFor(cwd, probeEnvironment())
 	})
 	return systemPromptText
+}
+
+// systemPromptFor builds the system prompt for a workspace. The parts that
+// change least come first (identity, environment), the project files last,
+// so that a new file only breaks the cache at the end of the prefix. Quests
+// rebuild it every cycle.
+func systemPromptFor(cwd string, env envCard) string {
+	text := "You are OpenCola, a coding agent running on the user's own machine, next to the model that powers you.\n" +
+		"Working directory: " + cwd + "\n" +
+		"Use the tools to inspect and change files and to run shell commands. " +
+		"Read only what you need, prefer small targeted changes, and keep answers short and concrete." +
+		"\n\n" + env.Text()
+	if summary := projectSummary(cwd, summaryMaxFiles, summaryMaxBytes); summary != "" {
+		text += "\n\n" + summary
+	}
+	return text
 }
 
 // projectSummary lists the project's files: tracked files in a git

@@ -7,6 +7,33 @@ given machine, model and engine configuration.
 
 ---
 
+## 2026-12-08: the quest spends steps probing the machine
+
+**Observed** on the reference Mac quest (prefill about 14 tok/s, 12 steps
+per cycle). Cycle 1 and cycle 3 each spent several steps on questions about
+the machine, not the problem:
+
+- `which swipl gprolog brew`, `command -v brew`, `ls /opt/homebrew/bin`;
+- then `curl` against swipl-prolog.org to download and build SWI-Prolog.
+
+Each step costs a model call: its prefill, about 40 s here, plus the
+generation. The answers never change within a session, and OpenCola can
+compute them in milliseconds without the model.
+
+**Change.** The environment card (`cmd/envcard.go`, `opencola env`) lists the
+OS, interpreters and tools with versions, tools installed off PATH (with the
+full path) and tools that are absent. It tells the model to trust the card
+rather than probe. It is part of the system prompt, before the project
+files, so it stays in the cached prefix. Quests rebuild it every cycle, so
+installing something shows up in the next cycle.
+
+**H9: the environment card removes probing steps.** Measure with
+`opencola audit`, which now counts and prices probes (`which`, `command -v`,
+`--version`, looking for binaries). Expect zero probes for tools on the
+card, and fewer steps per cycle.
+
+---
+
 ## 2026-12-07: H2 confirmed with OpenCola's own flow
 
 **Setup.** Reference engine, `-np 1`, `--cache-ram 2048`. Script
