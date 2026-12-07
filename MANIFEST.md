@@ -170,6 +170,14 @@ a slow machine every `which swipl` the model runs costs a step and its
 prefill; the card makes those steps unnecessary. It sits before the project
 file list, so it stays in the cached prefix.
 
+**Read what is needed, once.** Files over 6000 bytes are answered with an
+outline of their definitions; the model then reads a line range or one
+definition by name (`read_file` with `start_line`/`end_line` or `symbol`).
+Re-reading an unchanged file costs one line; a changed one, its diff. For
+`cmd/cli.go` this is about 530 + 335 tokens instead of 8100. Changes are made
+with `edit_file`, exact replacements, rather than by rewriting files, which
+costs minutes of generation at 7 tok/s.
+
 ## 7. Lanes and the decision model
 
 OpenCola puts a model to work in **lanes**:

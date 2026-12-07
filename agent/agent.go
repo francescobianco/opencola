@@ -47,6 +47,7 @@ func (a *Agent) SetMaxSteps(n int) {
 // messages are kept byte for byte, so a restored engine cache still matches.
 func (a *Agent) Restore(messages []provider.Message) {
 	a.session.Messages = append([]provider.Message(nil), messages...)
+	a.forgetFiles()
 }
 
 // Messages returns a copy of the conversation so far.
@@ -162,6 +163,7 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 		})
 		if err != nil {
 			a.session.Messages = a.session.Messages[:before]
+			a.forgetFiles()
 			return result.String(), fmt.Errorf("chat: %w", err)
 		}
 		if hooks.OnUsage != nil {
@@ -209,6 +211,7 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 	}
 
 	a.session.Messages = a.session.Messages[:before]
+	a.forgetFiles()
 	return result.String(), fmt.Errorf("stopped after %d model calls without a final answer", a.maxSteps)
 }
 
@@ -253,4 +256,15 @@ func (a *Agent) getToolDefinitions() []provider.ToolDefinition {
 
 func (a *Agent) Reset() {
 	a.session.Clear()
+	a.forgetFiles()
+}
+
+// forgetFiles tells the tools that track what the conversation has seen
+// that it lost messages: a rolled-back read is no longer in the context.
+func (a *Agent) forgetFiles() {
+	for _, t := range a.tools {
+		if f, ok := t.(tools.Forgetter); ok {
+			f.Forget()
+		}
+	}
 }

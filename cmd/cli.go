@@ -281,12 +281,10 @@ func resolveEndpoint(detect bool) endpointSetup {
 	return endpointSetup{cfg: cfg, cfgPath: cfgPath, envCfg: envCfg, envPath: envPath, active: active}
 }
 
+// defaultTools returns a fresh tool set for one conversation: the tools
+// share a tracker of the files the conversation has already seen.
 func defaultTools() []tools.Tool {
-	return []tools.Tool{
-		tools.ReadFileTool{},
-		tools.WriteFileTool{},
-		tools.ExecTool{},
-	}
+	return tools.Default()
 }
 
 func runAgentMode(initialPrompt string, detect, resume bool) error {

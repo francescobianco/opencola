@@ -3,18 +3,22 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
-type WriteFileTool struct{}
+type WriteFileTool struct {
+	State *FileState // nil: no tracking
+}
 
 func (w WriteFileTool) Name() string {
 	return "write_file"
 }
 
 func (w WriteFileTool) Description() string {
-	return "Write content to a file"
+	return "Create a file or replace its whole content. For changes to an existing file, edit_file is much cheaper."
 }
 
 func (w WriteFileTool) Parameters() map[string]any {
@@ -57,7 +61,8 @@ func (w WriteFileTool) Execute(ctx context.Context, args string) (string, error)
 	if err := os.WriteFile(filepath.Clean(parsed.Path), []byte(parsed.Content), 0644); err != nil {
 		return "", err
 	}
-	return "File written successfully", nil
+	w.State.markWhole(parsed.Path, parsed.Content)
+	return fmt.Sprintf("Wrote %s (%d lines).", parsed.Path, strings.Count(parsed.Content, "\n")+1), nil
 }
 
 var ErrInvalidArgs = &InvalidArgsError{}

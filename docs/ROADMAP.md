@@ -115,12 +115,18 @@ Measured on the reference engine: a whole-file read of about 8.5K tokens costs
 81 s of prefill. Targeted reads are the biggest available win; see
 [TUNING.md](TUNING.md).
 
-- [ ] File-state tracking (mtime + hash): resend only diffs of files the model
-      has already seen.
-- [ ] Targeted reads: line ranges, symbol lookup (ctags / tree-sitter),
-      ripgrep search.
-- [ ] Edit tool based on precise replacements, not whole-file rewrites.
-- [ ] Tool output truncation and summarization tuned to small context windows.
+- [x] File-state tracking (content hash): an unchanged re-read costs one
+      line, a changed file costs its diff; forgotten on rollback and reset.
+- [x] Targeted reads: line ranges, definitions by name (Go, JS/TS, Rust,
+      C-like, Python, Prolog, shell; built-in, no ctags needed), and an
+      outline instead of the content for files over 6000 bytes.
+- [x] `search`: regular expressions across the project, bounded output, no
+      external program.
+- [x] `edit_file`: exact unique replacements instead of whole-file rewrites
+      (decode is the other cost of a slow model).
+- [x] `exec` output clipped to its start and end.
+- [ ] Measure on the reference engine (H7) and on the Mac quest (audit).
+- [ ] tree-sitter grade symbol extraction; summarization of long outputs.
 
 ## Phase 5: Hardware awareness and lifecycle
 

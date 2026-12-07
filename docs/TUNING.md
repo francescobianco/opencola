@@ -7,6 +7,24 @@ given machine, model and engine configuration.
 
 ---
 
+## 2026-12-08: phase 4, targeted reads (H7 pending)
+
+**Change.** New tool set (`tools.Default()`): `read_file` with outline,
+ranges and symbols; file-state tracking; `search`; `edit_file`; clipped
+`exec` output. Cost of answering "what does parseArgs do" from
+`cmd/cli.go`, measured in bytes of tool output:
+
+| Way | Tokens (est.) | Prefill at 106 tok/s | at 14 tok/s (Mac) |
+|---|---|---|---|
+| whole file | 8100 | 76 s | 9.6 min |
+| outline, then `symbol: parseArgs` | 530 + 335 | 8 s | 62 s |
+
+**H7, to run** (`tests/tools/ocp_h7.py OLD NEW`): the same question to the
+binary before and after phase 4; expect fewer new prompt tokens and about
+an order of magnitude less time, at the cost of possibly one more step.
+
+---
+
 ## 2026-12-08: whole-file read with yoga-ai's prefill kernel (patch 0006)
 
 **Setup.** Same as the H2 run (`tests/tools/ocp_h2.py`, `-np 1`,
