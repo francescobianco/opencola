@@ -53,9 +53,9 @@ still carries the previous direction, a pilot for the Freebuff CLI. Today:
 
 | Component | State |
 |---|---|
-| Native agent loop (`--api`) | Works. Supports any OpenAI-compatible endpoint, including local servers such as llama.cpp `llama-server`, Ollama, LM Studio and vLLM. |
+| Native agent loop (default) | Works. Supports any OpenAI-compatible endpoint, including local servers such as llama.cpp `llama-server`, Ollama, LM Studio and vLLM. |
 | Tools: `read_file`, `write_file`, `exec` | Work. They are basic and not yet optimized for same-machine use. |
-| Freebuff pilot (default mode) | Legacy. It will move behind a flag and then be retired. |
+| Freebuff pilot (`--freebuff`) | Legacy. Kept behind a flag and due to be retired. |
 | VT emulator / headless pilot | Experimental, from the Freebuff era. See [docs/archive](docs/archive/). |
 | Same-machine optimizations | Not built yet. See the [roadmap](docs/ROADMAP.md). |
 
@@ -87,27 +87,45 @@ Point OpenCola at it in `~/.opencolarc`:
 
 ```bash
 OPENAI_BASE_URL=http://localhost:8080/v1
-OPENAI_MODEL=qwen2.5-coder-7b-instruct
-OPENAI_API_KEY=local      # local servers usually ignore it
+# OPENAI_MODEL=qwen2.5-coder-7b-instruct   optional: defaults to the first model the server lists
+# OPENAI_API_KEY=...                       optional: local servers usually don't need one
 ```
 
-Then run the native agent loop:
+Then run it, optionally with a task straight away:
 
 ```bash
-./opencola --api
+./opencola
+./opencola "add a Makefile target for lint"
+./opencola --cwd ~/my-project
 ```
+
+A custom `OPENAI_BASE_URL` always takes precedence over remote providers saved
+with `/connect`.
 
 ## Commands (native agent loop)
 
 | Command | Description |
 |---|---|
 | `<prompt>` + Enter | Send a task to the agent |
-| `/connect` | Configure a provider |
+| `/connect <provider>` | Connect to a built-in remote provider |
 | `/models` | List the models available on the endpoint |
 | `/model <slug>` | Switch model |
 | `/reset` | Clear the conversation |
 | `/help` | Show all commands |
 | `/quit` | Exit |
+
+## Flags
+
+| Flag | Description |
+|---|---|
+| `--cwd <dir>` | Working directory (default: current directory) |
+| `--freebuff` | Legacy: pilot the Freebuff CLI in a pty instead of the native agent |
+| `--continue` | Legacy: continue the last Freebuff conversation (only with `--freebuff`) |
+| `-h`, `--help` | Show help |
+| `-v`, `--version` | Print version |
+
+`--api` is still accepted for compatibility but does nothing: the native agent
+is now the default.
 
 ## Configuration
 

@@ -8,12 +8,16 @@ dependency, not by date.
 
 - [x] Rewrite all documentation in English around the new mission.
 - [x] Archive the Freebuff headless-pilot notes (`docs/archive/`).
-- [ ] Make the native agent loop the default mode. Move the Freebuff pilot
-      behind a flag (for example `--freebuff`), then remove it.
-- [ ] Update `opencola --help`, the banner and the status bar to the new
-      positioning.
-- [ ] Fix `tests/fixtures/demo-project/main.go` (empty file breaks
+- [x] Make the native agent loop the default mode. Move the Freebuff pilot
+      behind `--freebuff`.
+- [x] Honor a custom `OPENAI_BASE_URL` in `~/.opencolarc` as a local endpoint
+      (no API key required, model auto-detected).
+- [x] Run the prompt given on the command line in the native agent.
+- [x] Update `opencola --help` and the banner to the new positioning.
+- [x] Fix `tests/fixtures/demo-project/main.go` (empty file broke
       `go build ./...`).
+- [ ] Remove the Freebuff pilot (`cmd/pilot.go`, `cmd/vt.go`, captures) once
+      nothing depends on it.
 
 ## Phase 1: First-class local engines
 

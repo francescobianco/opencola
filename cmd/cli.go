@@ -20,7 +20,7 @@ const version = "2.0.0"
 const author = "by Francesco Bianco <bianco@javanile.org>"
 
 type runOptions struct {
-	apiMode   bool
+	freebuff  bool
 	continueS bool
 	cwd       string
 	prompt    string
@@ -28,9 +28,9 @@ type runOptions struct {
 	showVer   bool
 }
 
-// Run is the opencola entry point. By default it pilots the freebuff CLI in a
-// Go-managed pty (free models, minimal wrapper). When freebuff is missing or
-// --api is given, it falls back to the built-in direct-API agent loop.
+// Run is the opencola entry point. By default it starts the native agent loop
+// against an OpenAI-compatible endpoint (ideally a model running on this same
+// machine). The legacy freebuff pty pilot is still available with --freebuff.
 func Run() error {
 	opts, err := parseArgs(os.Args[1:])
 	if err != nil {
@@ -46,19 +46,23 @@ func Run() error {
 		return nil
 	}
 
-	if !opts.apiMode && findFreebuff() == "" {
-		fmt.Fprintln(os.Stderr, "OpenCola: freebuff CLI not found — falling back to direct API mode. Install freebuff with: npm install -g freebuff")
-		opts.apiMode = true
+	if opts.freebuff {
+		return runFreebuffMode(pilotOptions{
+			cwd:       opts.cwd,
+			continueS: opts.continueS,
+			prompt:    opts.prompt,
+		})
 	}
 
-	if opts.apiMode {
-		return runAPIMode()
+	if opts.continueS {
+		return fmt.Errorf("--continue is only available with --freebuff")
 	}
-	return runFreebuffMode(pilotOptions{
-		cwd:       opts.cwd,
-		continueS: opts.continueS,
-		prompt:    opts.prompt,
-	})
+	if opts.cwd != "" {
+		if err := os.Chdir(opts.cwd); err != nil {
+			return fmt.Errorf("--cwd: %w", err)
+		}
+	}
+	return runAgentMode(opts.prompt)
 }
 
 func parseArgs(args []string) (runOptions, error) {
@@ -67,8 +71,10 @@ func parseArgs(args []string) (runOptions, error) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
+		case "--freebuff":
+			opts.freebuff = true
 		case "--api":
-			opts.apiMode = true
+			// Deprecated: the native agent loop is now the default mode.
 		case "--continue":
 			opts.continueS = true
 		case "--cwd":
@@ -97,22 +103,26 @@ func parseArgs(args []string) (runOptions, error) {
 }
 
 func printUsage() {
-	fmt.Println("OpenCola v" + version + " — minimal coding agent harness for the Freebuff CLI (free models)")
+	fmt.Println("OpenCola v" + version + " — the coding agent for models that run on your own machine")
 	fmt.Println()
 	fmt.Println("Usage:")
 	fmt.Println("  opencola [flags] [prompt]")
 	fmt.Println()
 	fmt.Println("Flags:")
-	fmt.Println("  --api           direct-API mode (fallback when freebuff is not installed)")
-	fmt.Println("  --continue      continue the last freebuff conversation")
-	fmt.Println("  --cwd <dir>     working directory for freebuff (default: current dir)")
+	fmt.Println("  --cwd <dir>     working directory (default: current dir)")
+	fmt.Println("  --freebuff      legacy: pilot the freebuff CLI in a pty instead of the native agent")
+	fmt.Println("  --continue      legacy: continue the last freebuff conversation (with --freebuff)")
 	fmt.Println("  -h, --help      show this help")
 	fmt.Println("  -v, --version   print version")
 	fmt.Println()
+	fmt.Println("Model endpoint (~/.opencolarc):")
+	fmt.Println("  OPENAI_BASE_URL=http://localhost:8080/v1   any OpenAI-compatible server on this machine")
+	fmt.Println("  OPENAI_MODEL=<model>                       optional; defaults to the first model served")
+	fmt.Println("  OPENAI_API_KEY=<key>                       optional for local servers")
+	fmt.Println()
 	fmt.Println("Inside opencola:")
-	fmt.Println("  Ctrl-o              toggle focus between freebuff and the opencola input strip")
-	fmt.Println("  <prompt> + Enter    send the prompt to freebuff and hand it focus")
-	fmt.Println("  /help /status /model /quit")
+	fmt.Println("  <prompt> + Enter    run a task")
+	fmt.Println("  /help /models /model /reset /clear /status /quit")
 	fmt.Println()
 }
 
@@ -168,7 +178,7 @@ type TUI struct {
 	spinnerDone chan struct{}
 }
 
-func runAPIMode() error {
+func runAgentMode(initialPrompt string) error {
 	fmt.Print("\033[2J\033[H")
 
 	cfgPath := config.DefaultConfigPath()
@@ -180,7 +190,11 @@ func runAPIMode() error {
 	envPath := config.DefaultEnvPath()
 	envCfg := config.LoadEnv(envPath)
 
-	if envCfg.APIKey != "" && cfg.ActiveProvider() == nil {
+	// A custom OPENAI_BASE_URL in ~/.opencolarc (typically a server on this
+	// machine) takes precedence over any saved remote provider. It lives only
+	// in ~/.opencolarc and is never written to config.json.
+	local := localEndpointFromEnv(envCfg)
+	if local == nil && envCfg.APIKey != "" && cfg.ActiveProvider() == nil {
 		profile := mustProviderProfile("opencode")
 		cfg.AddProvider(config.ProviderConfig{
 			Name:     profile.Label,
@@ -200,8 +214,20 @@ func runAPIMode() error {
 
 	ag := agent.New(nil, toolList)
 
-	if p := cfg.ActiveProvider(); p != nil && p.APIKey != "" {
+	active := local
+	if active == nil {
+		active = cfg.ActiveProvider()
+	}
+	if p := active; p != nil && (p.APIKey != "" || p.Provider == localProviderSlug) {
 		prov := newProvider(p.Provider, p.APIKey, p.Model, normalizeProviderBaseURL(p.Provider, p.BaseURL))
+		if p.Model == "" {
+			// Local servers usually serve a single model: use whatever is loaded.
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			if models, err := prov.ListModels(ctx); err == nil && len(models) > 0 {
+				prov.SetModel(models[0].ID)
+			}
+			cancel()
+		}
 		ag.SetProvider(prov)
 	}
 
@@ -224,13 +250,21 @@ func runAPIMode() error {
 	tui.startSpinner()
 	defer tui.stopSpinner()
 
+	pending := strings.TrimSpace(initialPrompt)
 	for {
 		tui.renderPrompt()
 		tui.refreshInputModelOptions()
-		line, err := tui.input.ReadLine()
-		if err != nil {
-			tui.printGoodbye()
-			break
+		var line string
+		if pending != "" {
+			line, pending = pending, ""
+			fmt.Println(line)
+		} else {
+			var err error
+			line, err = tui.input.ReadLine()
+			if err != nil {
+				tui.printGoodbye()
+				break
+			}
 		}
 		tui.input.SetPromptRow(tui.contentBottomRow())
 
@@ -306,9 +340,13 @@ func (t *TUI) renderInitialLayout(showBanner bool) {
 			fmt.Println()
 		}
 
-		fmt.Printf("\033[1;97mOpenCola\033[0m small coding agent\n")
+		fmt.Printf("\033[1;97mOpenCola\033[0m the coding agent for models on your machine\n")
 		fmt.Println(author)
-		fmt.Println("type /help for a list of commands")
+		if t.ag.IsConnected() {
+			fmt.Println("type /help for a list of commands")
+		} else {
+			fmt.Println("no model endpoint: set OPENAI_BASE_URL in ~/.opencolarc, /help for commands")
+		}
 		fmt.Println()
 	}
 
@@ -578,7 +616,7 @@ func (t *TUI) selectModel(slug string) (string, bool) {
 	}
 
 	t.ag.SetModel(slug)
-	if active := t.cfg.ActiveProvider(); active != nil {
+	if active := t.cfg.ActiveProvider(); active != nil && t.ag.ProviderName() != localProviderSlug {
 		active.Model = slug
 		_ = t.cfg.Save(t.cfgPath)
 	}
@@ -782,6 +820,31 @@ func showModelMenu(models []provider.ModelInfo) string {
 			fmt.Print("\033[1A\033[2K\033[G")
 			return models[selected].ID
 		}
+	}
+}
+
+// localProviderSlug names the endpoint configured by a custom OPENAI_BASE_URL
+// in ~/.opencolarc, typically an inference server running on this machine.
+const localProviderSlug = "local"
+
+// localEndpointFromEnv returns a provider for OPENAI_BASE_URL when it points
+// somewhere other than a built-in remote profile, or nil.
+func localEndpointFromEnv(env *config.EnvConfig) *config.ProviderConfig {
+	baseURL := strings.TrimRight(strings.TrimSpace(env.BaseURL), "/")
+	if baseURL == "" {
+		return nil
+	}
+	for _, profile := range providerProfiles {
+		if strings.TrimRight(profile.BaseURL, "/") == baseURL {
+			return nil
+		}
+	}
+	return &config.ProviderConfig{
+		Name:     localProviderSlug,
+		Provider: localProviderSlug,
+		BaseURL:  baseURL,
+		APIKey:   env.APIKey,
+		Model:    env.Model,
 	}
 }
 

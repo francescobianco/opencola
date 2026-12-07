@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"testing"
+
+	"github.com/francescobianco/opencola/config"
 )
 
 func TestParseArgs(t *testing.T) {
@@ -27,8 +29,13 @@ func TestParseArgs(t *testing.T) {
 		},
 		{
 			name: "flags plus prompt",
-			args: []string{"--api", "--continue", "--cwd", "/tmp/x", "add tests"},
-			want: runOptions{apiMode: true, continueS: true, cwd: "/tmp/x", prompt: "add tests"},
+			args: []string{"--freebuff", "--continue", "--cwd", "/tmp/x", "add tests"},
+			want: runOptions{freebuff: true, continueS: true, cwd: "/tmp/x", prompt: "add tests"},
+		},
+		{
+			name: "deprecated --api is accepted and ignored",
+			args: []string{"--api", "add tests"},
+			want: runOptions{prompt: "add tests"},
 		},
 		{
 			name: "version flag",
@@ -85,5 +92,17 @@ func TestParseFreebuffModelEmpty(t *testing.T) {
 	}
 	if got := parseFreebuffModel([]byte(`not json`)); got != "" {
 		t.Fatalf("got %q, want empty", got)
+	}
+}
+func TestLocalEndpointFromEnv(t *testing.T) {
+	if got := localEndpointFromEnv(&config.EnvConfig{}); got != nil {
+		t.Fatalf("empty base URL: got %+v, want nil", got)
+	}
+	if got := localEndpointFromEnv(&config.EnvConfig{BaseURL: "https://opencode.ai/zen/v1/"}); got != nil {
+		t.Fatalf("built-in remote profile: got %+v, want nil", got)
+	}
+	got := localEndpointFromEnv(&config.EnvConfig{BaseURL: " http://localhost:8080/v1/ ", Model: "qwen"})
+	if got == nil || got.Provider != localProviderSlug || got.BaseURL != "http://localhost:8080/v1" || got.Model != "qwen" {
+		t.Fatalf("local endpoint: got %+v", got)
 	}
 }

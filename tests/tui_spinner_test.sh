@@ -36,8 +36,8 @@ start_tmux() {
     sleep 0.3
 }
 
-# Tests exercise the direct-API fallback mode (--api); the default pilot mode
-# requires the freebuff CLI and a logged-in session.
+# Tests exercise the native agent loop (the default mode); the legacy pilot
+# (--freebuff) requires the freebuff CLI and a logged-in session.
 send() {
     tmux send-keys -t "$TMUX_SESSION" "$@"
 }
@@ -107,16 +107,16 @@ cd "$ROOT"
 # ============================================================================
 echo "[1] Initial Layout"
 start_tmux
-send "env HOME=${TEST_HOME} ${BINARY} --api" Enter
+send "env HOME=${TEST_HOME} ${BINARY}" Enter
 wait_for 1
 
 VISIBLE=$(full_text)
 
 assert_contains "Program renders OpenCola" "OpenCola" "$VISIBLE"
-assert_contains "Banner main line" "OpenCola small coding agent" "$VISIBLE"
+assert_contains "Banner main line" "OpenCola the coding agent for models on your machine" "$VISIBLE"
 
 assert_contains "Banner author line" "by Francesco Bianco" "$VISIBLE"
-assert_contains "Banner help hint" "type /help for a list of commands" "$VISIBLE"
+assert_contains "Banner endpoint hint" "no model endpoint: set OPENAI_BASE_URL" "$VISIBLE"
 
 STATUS_LINE=$(last_line_clean)
 assert_eq "Status bar initial format" \
@@ -191,7 +191,7 @@ send "clear" Enter
 wait_for 0.3
 
 VISIBLE=$(full_text)
-assert_not_contains "Clear hides startup banner" "OpenCola small coding agent" "$VISIBLE"
+assert_not_contains "Clear hides startup banner" "OpenCola the coding agent for models on your machine" "$VISIBLE"
 assert_not_contains "Clear hides credits" "by Francesco Bianco" "$VISIBLE"
 
 PROMPT_LINE=$(capture_visible | tail -3 | head -1 | sed 's/[[:space:]]*$//')
