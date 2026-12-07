@@ -49,6 +49,12 @@ type State struct {
 	Activity     string    `json:"activity,omitempty"` // what the quest is doing now
 	CycleStarted time.Time `json:"cycle_started,omitempty"`
 	Control      string    `json:"control,omitempty"` // control socket path
+
+	Branch   string    `json:"branch,omitempty"`
+	Remote   string    `json:"remote,omitempty"`
+	Commits  int       `json:"commits,omitempty"`
+	LastPush time.Time `json:"last_push,omitempty"`
+	PushErr  string    `json:"push_error,omitempty"`
 }
 
 // Running reports whether the process recorded in the state is alive.
@@ -90,13 +96,29 @@ const (
 	chatFile    = "chat.md"
 )
 
-// Create writes a new quest, or fails if one with that name exists.
+// Create writes a new quest, or fails if one with that name exists. The
+// workspace must be a git repository. The objective may be empty when the
+// repository has a QUEST.md; otherwise a QUEST.md is written from it.
 func Create(workspace, name, objective string) (*Quest, error) {
 	if Slug(name) == "" {
 		return nil, fmt.Errorf("invalid quest name %q", name)
 	}
-	if strings.TrimSpace(objective) == "" {
-		return nil, fmt.Errorf("a quest needs an objective")
+	if _, err := RepoRoot(workspace); err != nil {
+		return nil, err
+	}
+	missionPath := filepath.Join(workspace, MissionFile)
+	mission, _ := os.ReadFile(missionPath)
+	hasMission := strings.TrimSpace(string(mission)) != ""
+	objective = strings.TrimSpace(objective)
+	switch {
+	case objective == "" && !hasMission:
+		return nil, fmt.Errorf("a quest needs an objective, or a %s in the repository", MissionFile)
+	case objective == "":
+		objective = missionSummary(string(mission))
+	case !hasMission:
+		if err := os.WriteFile(missionPath, []byte("# Quest: "+Slug(name)+"\n\n"+objective+"\n"), 0o644); err != nil {
+			return nil, err
+		}
 	}
 	dir := Dir(workspace, name)
 	if _, err := os.Stat(filepath.Join(dir, questFile)); err == nil {
@@ -105,7 +127,7 @@ func Create(workspace, name, objective string) (*Quest, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	q := &Quest{Name: Slug(name), Objective: strings.TrimSpace(objective), Workspace: workspace, Created: time.Now()}
+	q := &Quest{Name: Slug(name), Objective: objective, Workspace: workspace, Created: time.Now()}
 	if err := writeJSON(filepath.Join(dir, questFile), q); err != nil {
 		return nil, err
 	}
@@ -255,4 +277,15 @@ func readJSON(path string, v any) error {
 		return err
 	}
 	return json.Unmarshal(data, v)
+}
+
+// missionSummary is the first line of prose in a QUEST.md, skipping titles.
+func missionSummary(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			return compact(line, 200)
+		}
+	}
+	return compact(strings.TrimLeft(text, "# \n"), 200)
 }

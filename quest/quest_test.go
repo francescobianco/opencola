@@ -82,7 +82,6 @@ func TestQuestRunsCycles(t *testing.T) {
 		NewAgent:  func() *agent.Agent { return agent.New(m, []tools.Tool{tools.WriteFileTool{}}) },
 		Router:    lanes.NewRouter(m),
 		MaxCycles: 2,
-		Commit:    true,
 	}
 	if err := r.Run(context.Background(), nil); err != nil {
 		t.Fatal(err)
@@ -125,6 +124,7 @@ func TestQuestRunsCycles(t *testing.T) {
 func TestStopRequestPausesAfterCycle(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
+	gitInit(t, dir)
 	q, _ := Create(dir, "q", "objective")
 	m := &cycleModel{dir: dir}
 	r := &Runner{
@@ -145,6 +145,10 @@ func TestStopRequestPausesAfterCycle(t *testing.T) {
 func TestCreateValidation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
+	if _, err := Create(dir, "a", "x"); err == nil || !strings.Contains(err.Error(), "git") {
+		t.Fatalf("created a quest outside a git repository: %v", err)
+	}
+	gitInit(t, dir)
 	if _, err := Create(dir, "!!!", "x"); err == nil {
 		t.Error("expected invalid name error")
 	}
@@ -167,5 +171,57 @@ func TestParseReport(t *testing.T) {
 	}
 	if got := ParseReport("just text\nmore"); got.Done != "just text" {
 		t.Fatalf("fallback %+v", got)
+	}
+}
+
+func TestMissionBranchQuestFileAndPush(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	remote := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", "--bare", remote).CombinedOutput(); err != nil {
+		t.Skipf("git unavailable: %v %s", err, out)
+	}
+	dir := t.TempDir()
+	gitInit(t, dir)
+	exec.Command("git", "-C", dir, "remote", "add", "origin", remote).Run()
+	os.WriteFile(filepath.Join(dir, "QUEST.md"), []byte("# Prolog LLM\n\nGrow a language model out of Prolog facts.\n"), 0o644)
+
+	if _, err := Create(dir, "pl", ""); err != nil { // QUEST.md is enough
+		t.Fatal(err)
+	}
+	q, _ := Load(dir, "pl")
+	m := &cycleModel{dir: dir}
+	r := &Runner{
+		Quest:     q,
+		NewAgent:  func() *agent.Agent { return agent.New(m, []tools.Tool{tools.WriteFileTool{}}) },
+		Router:    lanes.NewRouter(m),
+		MaxCycles: 2,
+		NoControl: true,
+	}
+	if err := r.Run(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if branch, _ := git(dir, "rev-parse", "--abbrev-ref", "HEAD"); branch != "quest/pl" {
+		t.Fatalf("on branch %q", branch)
+	}
+	if !strings.Contains(m.briefs[0], "Grow a language model out of Prolog facts") || !strings.Contains(m.briefs[0], "mission branch quest/pl") {
+		t.Fatalf("brief:\n%s", m.briefs[0])
+	}
+	// The remote has the branch with one commit per cycle, journal included,
+	// and without the volatile state.
+	log, err := git(remote, "log", "--oneline", "quest/pl")
+	if err != nil || strings.Count(log, "quest(pl): cycle") != 2 {
+		t.Fatalf("remote log %v:\n%s", err, log)
+	}
+	files, _ := git(remote, "ls-tree", "-r", "--name-only", "quest/pl")
+	if !strings.Contains(files, ".opencola/quests/pl/journal.md") || strings.Contains(files, "state.json") {
+		t.Fatalf("remote files:\n%s", files)
+	}
+	if st := q.State(); st.Commits != 2 || st.LastPush.IsZero() || st.Branch != "quest/pl" {
+		t.Fatalf("state %+v", st)
+	}
+	// Editing QUEST.md steers the next brief.
+	os.WriteFile(filepath.Join(dir, "QUEST.md"), []byte("Focus on tokenization."), 0o644)
+	if !strings.Contains(r.Brief(3, nil), "Focus on tokenization.") {
+		t.Fatal("QUEST.md not re-read")
 	}
 }

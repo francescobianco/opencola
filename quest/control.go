@@ -45,6 +45,7 @@ type control struct {
 	ln      net.Listener
 	mu      sync.Mutex
 	clients map[*client]bool
+	closed  bool
 	chatMu  sync.Mutex // one chat reply at a time
 }
 
@@ -75,6 +76,7 @@ func (c *control) close() {
 	c.ln.Close()
 	_ = os.Remove(SocketPath(c.r.Quest))
 	c.mu.Lock()
+	c.closed = true
 	for cl := range c.clients {
 		cl.conn.Close()
 	}
@@ -126,9 +128,12 @@ func (c *control) drop(cl *client) {
 		delete(c.clients, cl)
 		close(cl.out)
 	}
+	closed, n := c.closed, len(c.clients)
 	c.mu.Unlock()
 	cl.conn.Close()
-	c.r.updateLive(func(s *State) { s.Clients = c.count() })
+	if !closed { // after close the quest has already cleared its live state
+		c.r.updateLive(func(s *State) { s.Clients = n })
+	}
 }
 
 func (c *control) broadcast(e Event) {
@@ -209,9 +214,9 @@ func (c *control) reply(from, text string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	res, err := r.Router.Infer(ctx, lanes.InferRequest{
-		System:    "You are the agent working on an endless quest. An operator is talking to you while you work. Answer briefly and concretely, in the operator's language. Their messages also guide your next cycle.",
+		System:    "You are the agent working on an endless quest. An operator is talking to you while you work. Answer in the operator's language, in at most 4 short sentences: plain prose, no code, no lists. Their messages also guide your next cycle, so if they ask for a change, say how you will apply it.",
 		Prompt:    r.chatPrompt(from, text),
-		MaxTokens: 400,
+		MaxTokens: 200,
 		Thinking:  boolPtr(false),
 		Target:    "main",
 	})

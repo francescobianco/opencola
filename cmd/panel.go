@@ -144,6 +144,7 @@ async function load(){
   '<div class="stats"><span><b>'+c+'</b> cycles</span><span><b>'+p+'%</b> progress ('+(s.progress||0)+')</span><span><b>'+(s.failures||0)+'</b> failed</span>'+
   '<span><b>'+tok(s.generated_tokens||0)+'</b> generated</span><span><b>'+tok(s.prompt_tokens||0)+'</b> prompt ('+tok(s.cached_tokens||0)+' cached)</span>'+
   '<span>model time <b>'+Math.round((s.seconds||0)/60)+'m</b></span><span>last cycle <b>'+ago(s.last_cycle)+'</b></span></div>'+
+  (s.branch?'<div class="stats"><span>branch <b>'+esc(s.branch)+'</b></span><span><b>'+(s.commits||0)+'</b> commits</span>'+(s.remote?'<span>pushed <b>'+ago(s.last_push)+'</b> → '+esc(s.remote)+'</span>':'<span>local only</span>')+(s.push_error?'<span style="color:var(--warn)">push failed: '+esc(s.push_error)+'</span>':'')+'</div>':'')+
   '<div class="bar"><i style="width:'+p+'%"></i></div>'+
   (s.last_done?'<div><b>last:</b> '+esc(s.last_done)+'</div>':'')+
   '<details'+(q.running?' open':'')+'><summary>latest cycles</summary>'+(recent||'<p class="empty">none yet</p>')+'</details>'+

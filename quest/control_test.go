@@ -28,6 +28,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 func TestOperatorAttachTalksAndSteers(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
+	gitInit(t, dir)
 	q, _ := Create(dir, "steer", "build something endless")
 	m := &cycleModel{dir: dir}
 	r := &Runner{
@@ -86,6 +87,8 @@ func TestOperatorAttachTalksAndSteers(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	conn.Close()
+	time.Sleep(50 * time.Millisecond) // let the server side notice
 	brief := m.briefs[1]
 	for _, want := range []string{"Standing direction from the operator (follow it): keep everything in pure Prolog", "francesco: focus on the parser"} {
 		if !strings.Contains(brief, want) {

@@ -45,12 +45,12 @@ func TestVTReconstructsFreebuffScreen(t *testing.T) {
 
 	// The pieces opencola has to find on the reconstructed screen.
 	for _, want := range []string{
-		"leggi main.go e dimmi in una riga cosa fa",  // the injected prompt, echoed
-		"• Read main.go",                             // a tool block
-		"• Thinking",                                 // a reasoning block
-		"contiene solo una funzione",                 // the assistant answer
-		"Enter a coding task or / for commands",      // the input box, i.e. idle again
-		"DeepSeek V4 Flash",                          // the model status line
+		"leggi main.go e dimmi in una riga cosa fa", // the injected prompt, echoed
+		"• Read main.go",                            // a tool block
+		"• Thinking",                                // a reasoning block
+		"contiene solo una funzione",                // the assistant answer
+		"Enter a coding task or / for commands",     // the input box, i.e. idle again
+		"DeepSeek V4 Flash",                         // the model status line
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("reconstructed screen is missing %q", want)

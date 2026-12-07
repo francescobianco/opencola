@@ -16,8 +16,8 @@ import (
 )
 
 const questUsage = `Usage:
-  opencola quest <name> "<objective>"   start a new quest and run it
-  opencola quest <name>                 resume a quest
+  opencola quest <name> "<objective>"   start a new quest and run it (writes QUEST.md)
+  opencola quest <name>                 resume a quest, or start it from the repository's QUEST.md
   opencola quest list                   list the quests of this directory
   opencola quest status <name>          show a quest's progress
   opencola quest stop <name>            stop a running quest after its current cycle
@@ -40,7 +40,8 @@ Flags (running):
   --steps <n>       model calls per cycle (default 25)
   --pause <dur>     rest between cycles, e.g. 30s, 5m (default 0)
   --cycles <n>      stop after n cycles in this run (default: never)
-  --commit          git commit the workspace after each cycle that changed files
+  --no-push         commit after each cycle but never push
+  --push-every <n>  push the mission branch every n cycles (default 1)
   --no-detect       don't look for a local engine
 
 Ctrl-C pauses after the current cycle; press it again to stop at once.`
@@ -52,7 +53,8 @@ type questOptions struct {
 	timeout         time.Duration
 	steps, cycles   int
 	pause           time.Duration
-	commit          bool
+	noPush          bool
+	pushEvery       int
 	detect          bool
 }
 
@@ -105,7 +107,19 @@ func runQuestCommand(args []string) error {
 			}
 			opts.pause = d
 		case "--commit":
-			opts.commit = true
+			// always on now; accepted for old scripts
+		case "--no-push":
+			opts.noPush = true
+		case "--push-every":
+			v, err := next()
+			if err != nil {
+				return err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return fmt.Errorf("--push-every needs a positive number")
+			}
+			opts.pushEvery = n
 		case "--json":
 			opts.asJSON = true
 		case "--as":
@@ -200,14 +214,16 @@ func runQuestCommand(args []string) error {
 	if len(positional) > 1 {
 		opts.objective = strings.Join(positional[1:], " ")
 	}
-	return runQuest(workspace, opts)
+	root, err := quest.RepoRoot(workspace)
+	if err != nil {
+		return err
+	}
+	return runQuest(root, opts)
 }
 
 func runQuest(workspace string, opts questOptions) error {
 	q, err := quest.Load(workspace, opts.name)
 	switch {
-	case err != nil && opts.objective == "":
-		return fmt.Errorf("no quest %q here: give it an objective to start it", opts.name)
 	case err != nil:
 		if q, err = quest.Create(workspace, opts.name, opts.objective); err != nil {
 			return err
@@ -238,7 +254,8 @@ func runQuest(workspace string, opts questOptions) error {
 		MaxSteps:  opts.steps,
 		Pause:     opts.pause,
 		MaxCycles: opts.cycles,
-		Commit:    opts.commit,
+		NoPush:    opts.noPush,
+		PushEvery: opts.pushEvery,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

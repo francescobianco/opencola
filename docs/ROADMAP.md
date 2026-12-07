@@ -76,6 +76,8 @@ capable coding agent while the rest is built.
       See [QUEST.md](QUEST.md).
 - [x] Attach: control socket per quest; operator terminal and JSON mode for
       agents; chat, standing direction, pause/resume; `opencola panel` on 9903.
+- [x] Git-native quests: mission branch, commit and push per cycle,
+      `QUEST.md` as the mission.
 - [ ] Thread selection: an oracle chooses between continuing and switching
       to another open thread from the notes.
 

@@ -216,6 +216,12 @@ visible (implemented, [docs/QUEST.md](docs/QUEST.md)):
   cycle and can be edited by hand.
 - **A journal for watching**: one entry per cycle with files changed and
   tokens, optional git commit per cycle, statistics in `state.json`.
+- **Git-native**: a quest lives in a git repository, on its mission branch
+  `quest/<name>`; it commits and pushes after every cycle. A `QUEST.md` at
+  the root defines the mission and is re-read every cycle.
+- **Attach and panel**: operators, human or agent, attach to a running
+  quest to watch, talk and steer; `opencola panel` serves a read-only page
+  of all quests on port 9903.
 - **Ctrl-C** pauses after the current cycle; `quest stop` pauses from another
   terminal; running the quest again resumes it.
 

@@ -31,7 +31,8 @@ type Runner struct {
 	MaxSteps   int           // model calls per cycle
 	Pause      time.Duration // rest between cycles
 	MaxCycles  int           // stop after this many cycles in this run; 0 = never
-	Commit     bool          // commit the workspace after each cycle (git)
+	NoPush     bool          // never push the mission branch
+	PushEvery  int           // push every n cycles (default 1)
 	NotesLimit int           // characters of notes kept between cycles
 	History    int           // recent cycles shown in the brief
 	NoControl  bool          // don't open the control socket
@@ -56,6 +57,9 @@ func (r *Runner) defaults() {
 	}
 	if r.History <= 0 {
 		r.History = 3
+	}
+	if r.PushEvery <= 0 {
+		r.PushEvery = 1
 	}
 	if r.Out == nil {
 		r.Out = io.Discard
@@ -139,7 +143,7 @@ func (r *Runner) isPaused() bool {
 func (r *Runner) chatPrompt(from, text string) string {
 	q := r.Quest
 	var b strings.Builder
-	fmt.Fprintf(&b, "Quest: %s\n", q.Objective)
+	fmt.Fprintf(&b, "Quest: %s\n", compact(q.Mission(), 1500))
 	if d := q.Direction(); d != "" {
 		fmt.Fprintf(&b, "Standing direction from the operator: %s\n", d)
 	}
@@ -166,7 +170,7 @@ func (r *Runner) hello() Event {
 	q := r.Quest
 	st := q.State()
 	return Event{
-		"type": "hello", "name": q.Name, "objective": q.Objective,
+		"type": "hello", "name": q.Name, "objective": q.Mission(), "branch": q.Branch(),
 		"direction": q.Direction(), "paused": st.Paused, "cycles": st.Cycles,
 		"progress": st.Progress, "activity": st.Activity, "notes": q.Notes(),
 		"recent": q.RecentCycles(r.History),
@@ -228,7 +232,7 @@ func ParseReport(text string) Report {
 func (r *Runner) Brief(cycle int, guidance []string) string {
 	q := r.Quest
 	var b strings.Builder
-	fmt.Fprintf(&b, "QUEST (open-ended, never finished): %s\n\n", q.Objective)
+	fmt.Fprintf(&b, "QUEST (open-ended, never finished):\n%s\n\n", compact(q.Mission(), 3000))
 	fmt.Fprintf(&b, "This is cycle %d. There is no final state. Your job in this cycle is to push the quest forward by one concrete, meaningful increment: write or improve code, run it, test an idea, or record a finding in a file.\n\n", cycle)
 	if d := q.Direction(); d != "" {
 		fmt.Fprintf(&b, "Standing direction from the operator (follow it): %s\n\n", d)
@@ -252,6 +256,11 @@ func (r *Runner) Brief(cycle int, guidance []string) string {
 		}
 		b.WriteString("\n")
 	}
+	remote := "it is not pushed anywhere (no origin)"
+	if !r.NoPush && q.Remote() != "" {
+		remote = "OpenCola pushes the branch to origin so the operators can follow it"
+	}
+	fmt.Fprintf(&b, "Repository: %s is a git repository on the mission branch %s. After this cycle OpenCola commits all your changes and the journal, and %s. Do not switch branches or rewrite history; you may commit yourself. The mission is defined in %s, which the operator may edit.\n\n", q.Workspace, q.Branch(), remote, MissionFile)
 	fmt.Fprintf(&b, "Rules: work inside %s. Keep the increment small enough to finish in this cycle (at most %d tool steps). Leave things in a working state.\n", q.Workspace, max(r.MaxSteps-2, 1))
 	b.WriteString("End your final answer with exactly these three lines:\nDONE: <what you did>\nRESULT: <what you observed, the outcome>\nNEXT: <the most promising next step>")
 	return b.String()
@@ -267,6 +276,15 @@ func (r *Runner) Run(ctx context.Context, stopAfterCycle <-chan struct{}) error 
 	q := r.Quest
 	q.clearStop()
 	Register(q.Workspace)
+	if err := q.prepareRepo(); err != nil {
+		return err
+	}
+	q.ignoreLiveFiles()
+	remote := q.Remote()
+	if r.NoPush {
+		remote = ""
+	}
+	r.updateLive(func(s *State) { s.Branch, s.Remote = q.Branch(), remote })
 
 	ctlCtx, stopCtl := context.WithCancel(ctx)
 	defer stopCtl()
@@ -288,6 +306,7 @@ func (r *Runner) Run(ctx context.Context, stopAfterCycle <-chan struct{}) error 
 
 	r.logf("quest %s: %s", q.Name, q.Objective)
 	r.logf("journal: %s", q.JournalPath())
+	r.logf("branch:  %s%s", q.Branch(), map[bool]string{true: " → " + remote, false: " (local only)"}[remote != ""])
 	if socket != "" {
 		r.logf("attach:  opencola quest attach %s", q.Name)
 	}
@@ -325,6 +344,12 @@ func (r *Runner) Run(ctx context.Context, stopAfterCycle <-chan struct{}) error 
 				return nil
 			}
 			continue
+		}
+		select { // a pending stop wins over a zero pause
+		case <-stopAfterCycle:
+			r.logf("quest paused")
+			return nil
+		default:
 		}
 		if r.Pause > 0 {
 			r.activity(fmt.Sprintf("resting %s before cycle %d", r.Pause, cycle+1))
@@ -391,6 +416,9 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 	if runErr != nil {
 		r.updateLive(func(s *State) { addCycle(s); s.Failures++ })
 		_ = q.appendJournal(fmt.Sprintf("\n## Cycle %d · %s (%s)\n\n**Failed:** %s\n", n, start.Format("2006-01-02 15:04"), elapsed.Round(time.Second), runErr))
+		if ctx.Err() == nil {
+			r.checkpoint(n, "failed: "+firstLine(runErr.Error(), 50))
+		}
 		return runErr
 	}
 	rep := ParseReport(text)
@@ -399,7 +427,7 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 	progress, madeProgress := "unknown", false
 	if res, err := r.Router.Oracle(ctx, lanes.OracleRequest{
 		Question: "Did this cycle produce concrete progress on the quest (new or improved working code, a measured result, or a real finding), rather than only planning or failing?",
-		Context:  fmt.Sprintf("Quest: %s\n\nCycle report:\nDONE: %s\nRESULT: %s\nFiles changed: %s", q.Objective, rep.Done, rep.Result, listOrNone(changed)),
+		Context:  fmt.Sprintf("Quest: %s\n\nCycle report:\nDONE: %s\nRESULT: %s\nFiles changed: %s", compact(q.Mission(), 1000), rep.Done, rep.Result, listOrNone(changed)),
 	}); err == nil {
 		progress = res.Answer
 		if res.Confidence != nil {
@@ -437,11 +465,7 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 		}
 	})
 
-	if r.Commit && len(changed) > 0 {
-		if err := gitCommit(q.Workspace, fmt.Sprintf("quest(%s): cycle %d: %s", q.Name, n, firstLine(rep.Done, 60))); err != nil {
-			r.logf("  commit failed: %v", err)
-		}
-	}
+	r.checkpoint(n, firstLine(rep.Done, 60))
 
 	r.ctl.broadcast(Event{"type": "report", "cycle": n, "done": rep.Done, "result": rep.Result, "next": rep.Next,
 		"progress": progress, "files": changed, "seconds": int(elapsed.Seconds())})
@@ -461,7 +485,7 @@ func (r *Runner) notesPrompt(rep Report, changed, guidance []string) string {
 	}
 	return fmt.Sprintf("Quest: %s\n%s\nCurrent notes:\n%s\n\nLatest cycle:\nDONE: %s\nRESULT: %s\nNEXT: %s\nFiles changed: %s\n\n"+
 		"Rewrite the notes in at most %d characters. Keep: current state of the work, key decisions, what works and what does not, open threads, the next ideas, and any operator wishes. Plain text, no preamble.",
-		r.Quest.Objective, op, orDash(r.Quest.Notes()), rep.Done, rep.Result, rep.Next, listOrNone(changed), r.NotesLimit)
+		compact(r.Quest.Mission(), 1500), op, orDash(r.Quest.Notes()), rep.Done, rep.Result, rep.Next, listOrNone(changed), r.NotesLimit)
 }
 
 // ---- workspace helpers -----------------------------------------------------
@@ -517,14 +541,30 @@ func changedFiles(before, after map[string]string) []string {
 	return out
 }
 
-func gitCommit(dir, message string) error {
-	if out, err := exec.Command("git", "-C", dir, "add", "-A").CombinedOutput(); err != nil {
-		return fmt.Errorf("git add: %s", strings.TrimSpace(string(out)))
+// checkpoint commits the cycle's work and journal, and pushes the mission
+// branch every PushEvery cycles. Failures are logged, never fatal.
+func (r *Runner) checkpoint(n int, summary string) {
+	q := r.Quest
+	r.activity(fmt.Sprintf("cycle %d: committing", n))
+	committed, err := q.commitAll(fmt.Sprintf("quest(%s): cycle %d: %s", q.Name, n, summary))
+	if err != nil {
+		r.logf("  commit failed: %v", err)
+		return
 	}
-	if out, err := exec.Command("git", "-C", dir, "commit", "-q", "-m", message).CombinedOutput(); err != nil {
-		return fmt.Errorf("git commit: %s", strings.TrimSpace(string(out)))
+	if committed {
+		r.updateLive(func(s *State) { s.Commits++ })
 	}
-	return nil
+	if r.NoPush || q.Remote() == "" || n%r.PushEvery != 0 {
+		return
+	}
+	r.activity(fmt.Sprintf("cycle %d: pushing %s", n, q.Branch()))
+	if err := q.push(); err != nil {
+		r.logf("  push failed: %v", err)
+		r.updateLive(func(s *State) { s.PushErr = err.Error() })
+		return
+	}
+	r.updateLive(func(s *State) { s.LastPush, s.PushErr = time.Now(), "" })
+	r.logf("  pushed %s", q.Branch())
 }
 
 // ---- text helpers ----------------------------------------------------------

@@ -18,6 +18,35 @@ opencola quest stop prolog-llm                       # pause after the current c
 opencola quest prolog-llm                            # resume, days later
 ```
 
+## A quest lives in a git repository
+
+A quest always works in a git repository on the machine where it runs, on
+its own **mission branch**, `quest/<name>`:
+
+- **Repository required.** Starting a quest outside a git repository fails.
+  The quest works from the repository's root.
+- **Mission branch.** On start, OpenCola switches to `quest/<name>`. It
+  creates the branch the first time, from `origin/quest/<name>` if someone
+  already pushed one. Uncommitted changes to tracked files block the switch.
+- **A commit after every cycle**, containing the cycle's work and the
+  journal, notes and chat under `.opencola/quests/<name>/`. Volatile files
+  (`state.json`, `STOP`) are ignored.
+- **A push after every cycle** to `origin`, when the repository has one
+  (`--push-every n` to push less often, `--no-push` to keep it local). A
+  failed push is logged and shown in the panel; it never stops the quest.
+- **Visible to the model.** The brief tells it the branch, that its work is
+  committed and pushed, and not to switch branches or rewrite history.
+
+So a quest can be followed from anywhere: `git log origin/quest/<name>`, or
+the branch on GitHub, shows one commit per cycle with the journal growing
+inside.
+
+**`QUEST.md` is the mission.** If the repository has a `QUEST.md` at its
+root, it defines the quest. `opencola quest <name>` with no objective starts
+from it. It is read again at every cycle, so editing it (and pushing) steers
+the quest. When you give an objective and there is no `QUEST.md`, one is
+written from it.
+
 ## How a quest works
 
 A quest runs in **cycles**. Each cycle:
@@ -39,9 +68,8 @@ A quest runs in **cycles**. Each cycle:
    only planned or failed don't count as progress.
 5. **Rewrites the notes**: the model folds the cycle into the quest's memory,
    keeping state, decisions, what works, open threads and next ideas.
-6. **Appends a journal entry** and updates the statistics. With `--commit`,
-   it also commits the workspace, so `git log` becomes a timeline of the
-   quest.
+6. **Appends a journal entry**, updates the statistics, **commits** the
+   cycle on the mission branch and **pushes** it.
 
 Then it rests (`--pause`) and starts the next cycle, until you stop it.
 
@@ -88,7 +116,8 @@ opencola panel [--listen host:port]   web panel, default 127.0.0.1:9903
 --steps <n>     model calls per cycle (default 25)
 --pause <dur>   rest between cycles: 30s, 5m, 1h (default 0)
 --cycles <n>    stop after n cycles in this run (default: never)
---commit        git commit after each cycle that changed files
+--no-push       commit after each cycle, but never push
+--push-every <n> push every n cycles (default 1)
 --no-detect     don't look for a local engine
 ```
 
@@ -163,9 +192,10 @@ created or started. The panel only reads: steering happens through `attach`.
 
 ## Tips
 
-- **Give it a workspace of its own.** A quest writes files and runs
-  commands. A dedicated directory, ideally a git repository with `--commit`,
-  keeps its work separate and reviewable.
+- **Give it a repository of its own.** A quest writes files and runs
+  commands. A dedicated repository with a remote makes its work reviewable
+  from anywhere. To push from another machine, a deploy key with write
+  access, scoped to that one repository, is enough.
 - **Write the objective as a direction, not a task.** "Build a Prolog-based
   LLM, starting from n-gram models expressed as facts" gives the first
   cycles somewhere to start.
