@@ -11,21 +11,38 @@ import (
 )
 
 type Agent struct {
-	provider provider.Provider
-	tools    map[string]tools.Tool
-	session  *session.Session
+	provider     provider.Provider
+	tools        map[string]tools.Tool
+	order        []string
+	session      *session.Session
+	systemPrompt string
 }
 
 func New(p provider.Provider, toolList []tools.Tool) *Agent {
 	toolMap := make(map[string]tools.Tool)
+	order := make([]string, 0, len(toolList))
 	for _, t := range toolList {
 		toolMap[t.Name()] = t
+		order = append(order, t.Name())
 	}
 	return &Agent{
 		provider: p,
 		tools:    toolMap,
+		order:    order,
 		session:  session.New(),
 	}
+}
+
+// SetSystemPrompt sets the system message that opens every conversation. It
+// should stay byte-identical for the whole session so the engine can reuse
+// its KV cache.
+func (a *Agent) SetSystemPrompt(prompt string) {
+	a.systemPrompt = prompt
+}
+
+// Provider returns the active provider, or nil.
+func (a *Agent) Provider() provider.Provider {
+	return a.provider
 }
 
 func (a *Agent) SetProvider(p provider.Provider) {
@@ -64,9 +81,17 @@ func (a *Agent) SetModel(model string) {
 	}
 }
 
+// RunHooks lets the caller follow a run as it happens. All fields are optional.
 type RunHooks struct {
-	OnLog func(string)
+	OnLog       func(string)
+	OnContent   func(delta string)
+	OnReasoning func(delta string)
+	OnUsage     func(provider.Usage)
 }
+
+// maxSteps bounds the number of model calls in one run, so a model stuck in a
+// tool loop cannot run forever.
+const maxSteps = 50
 
 func (a *Agent) Run(ctx context.Context, input string) (string, error) {
 	return a.RunWithHooks(ctx, input, RunHooks{})
@@ -76,69 +101,89 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 	if a.provider == nil {
 		return "", fmt.Errorf("not connected to any provider. Use /connect to connect first")
 	}
-
-	a.session.AddMessage("user", input)
-
-	var result strings.Builder
-
-	for {
+	log := func(format string, args ...any) {
 		if hooks.OnLog != nil {
-			hooks.OnLog(fmt.Sprintf("querying model %s", a.provider.ModelName()))
-		}
-
-		tools := a.getToolDefinitions()
-		resp, err := a.provider.Chat(ctx, a.session.Messages, tools)
-		if err != nil {
-			return "", fmt.Errorf("chat: %w", err)
-		}
-
-		if hooks.OnLog != nil && resp.Content != "" {
-			hooks.OnLog("received assistant response")
-		}
-
-		if resp.Content != "" {
-			result.WriteString(resp.Content)
-			a.session.AddMessage("assistant", resp.Content)
-		}
-
-		if len(resp.ToolCalls) == 0 {
-			break
-		}
-
-		if hooks.OnLog != nil {
-			hooks.OnLog(fmt.Sprintf("model requested %d tool call(s)", len(resp.ToolCalls)))
-		}
-
-		for _, tc := range resp.ToolCalls {
-			tool, ok := a.tools[tc.Name]
-			if !ok {
-				a.session.AddMessage("assistant", fmt.Sprintf("unknown tool: %s", tc.Name))
-				continue
-			}
-
-			if hooks.OnLog != nil {
-				hooks.OnLog(fmt.Sprintf("running tool: %s", tc.Name))
-			}
-
-			output, err := tool.Execute(ctx, tc.Arguments)
-			if err != nil {
-				output = fmt.Sprintf("error: %v", err)
-			}
-			if hooks.OnLog != nil {
-				hooks.OnLog(fmt.Sprintf("tool completed: %s", tc.Name))
-			}
-
-			result.WriteString(fmt.Sprintf("\n[%s] %s", tc.Name, output))
-			a.session.AddMessage("assistant", fmt.Sprintf("tool %s: %s", tc.Name, output))
+			hooks.OnLog(fmt.Sprintf(format, args...))
 		}
 	}
 
-	return result.String(), nil
+	if len(a.session.Messages) == 0 && a.systemPrompt != "" {
+		a.session.Add(provider.Message{Role: "system", Content: a.systemPrompt})
+	}
+	a.session.Add(provider.Message{Role: "user", Content: input})
+
+	var result strings.Builder
+	tools := a.getToolDefinitions()
+
+	for step := 0; step < maxSteps; step++ {
+		log("querying model %s", a.provider.ModelName())
+
+		resp, err := a.provider.Chat(ctx, a.session.Messages, tools, provider.StreamHandler{
+			OnContent:   hooks.OnContent,
+			OnReasoning: hooks.OnReasoning,
+		})
+		if err != nil {
+			return result.String(), fmt.Errorf("chat: %w", err)
+		}
+		if hooks.OnUsage != nil {
+			hooks.OnUsage(resp.Usage)
+		}
+
+		// Reasoning is shown live but not kept: it would only fill the context.
+		a.session.Add(provider.Message{
+			Role:      "assistant",
+			Content:   resp.Content,
+			ToolCalls: resp.ToolCalls,
+		})
+		result.WriteString(resp.Content)
+
+		if len(resp.ToolCalls) == 0 {
+			return result.String(), nil
+		}
+
+		for _, tc := range resp.ToolCalls {
+			output := a.runTool(ctx, tc, log)
+			a.session.Add(provider.Message{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Content:    output,
+			})
+		}
+	}
+
+	return result.String(), fmt.Errorf("stopped after %d model calls without a final answer", maxSteps)
 }
 
+func (a *Agent) runTool(ctx context.Context, tc provider.ToolCall, log func(string, ...any)) string {
+	tool, ok := a.tools[tc.Name]
+	if !ok {
+		log("unknown tool: %s", tc.Name)
+		return fmt.Sprintf("error: unknown tool %q", tc.Name)
+	}
+	log("running tool: %s %s", tc.Name, summarizeArgs(tc.Arguments))
+	output, err := tool.Execute(ctx, tc.Arguments)
+	if err != nil {
+		output = strings.TrimSpace(output + "\nerror: " + err.Error())
+	}
+	log("tool completed: %s", tc.Name)
+	return output
+}
+
+func summarizeArgs(args string) string {
+	args = strings.Join(strings.Fields(args), " ")
+	if len(args) > 80 {
+		args = args[:77] + "..."
+	}
+	return args
+}
+
+// getToolDefinitions returns the tools in registration order. The order must
+// be stable: tool schemas are part of the prompt prefix, and any change in it
+// throws away the engine's KV cache.
 func (a *Agent) getToolDefinitions() []provider.ToolDefinition {
-	var defs []provider.ToolDefinition
-	for _, t := range a.tools {
+	defs := make([]provider.ToolDefinition, 0, len(a.order))
+	for _, name := range a.order {
+		t := a.tools[name]
 		defs = append(defs, provider.ToolDefinition{
 			Name:        t.Name(),
 			Description: t.Description(),

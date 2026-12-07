@@ -107,7 +107,7 @@ cd "$ROOT"
 # ============================================================================
 echo "[1] Initial Layout"
 start_tmux
-send "env HOME=${TEST_HOME} ${BINARY}" Enter
+send "env HOME=${TEST_HOME} ${BINARY} --no-detect" Enter
 wait_for 1
 
 VISIBLE=$(full_text)

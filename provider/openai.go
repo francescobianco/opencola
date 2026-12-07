@@ -1,22 +1,37 @@
 package provider
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
-
-	openai "github.com/sashabaranov/go-openai"
+	"sort"
+	"strings"
+	"time"
 )
 
+// OpenAIProvider talks to any OpenAI-compatible chat completions endpoint. It
+// is a small hand-written client rather than an SDK so that it can read the
+// extra fields local engines report (reasoning_content, llama.cpp timings and
+// cache figures) and reach engines listening on a unix socket.
 type OpenAIProvider struct {
-	client         *openai.Client
+	http           *http.Client
+	baseURL        string // e.g. http://127.0.0.1:8080/v1
+	apiKey         string
 	model          string
 	name           string
 	fallbackModels []ModelInfo
 	allowedModels  map[string]struct{}
 }
 
+// NewOpenAI builds a provider. baseURL may be an http(s) URL or
+// unix:///path/to/engine.sock, in which case requests go over that socket
+// with the usual /v1 prefix.
 func NewOpenAI(name, apiKey, model, baseURL string, fallbackModels ...[]ModelInfo) *OpenAIProvider {
 	if apiKey == "" {
 		apiKey = os.Getenv("OPENAI_API_KEY")
@@ -26,6 +41,9 @@ func NewOpenAI(name, apiKey, model, baseURL string, fallbackModels ...[]ModelInf
 	}
 	if name == "" {
 		name = "openai"
+	}
+	if baseURL == "" {
+		baseURL = "https://api.openai.com/v1"
 	}
 
 	var models []ModelInfo
@@ -37,13 +55,11 @@ func NewOpenAI(name, apiKey, model, baseURL string, fallbackModels ...[]ModelInf
 		allowed[m.ID] = struct{}{}
 	}
 
-	cfg := openai.DefaultConfig(apiKey)
-	if baseURL != "" {
-		cfg.BaseURL = baseURL
-	}
-
+	client, base := newHTTPClient(baseURL)
 	return &OpenAIProvider{
-		client:         openai.NewClientWithConfig(cfg),
+		http:           client,
+		baseURL:        base,
+		apiKey:         apiKey,
 		model:          model,
 		name:           name,
 		fallbackModels: models,
@@ -51,74 +67,283 @@ func NewOpenAI(name, apiKey, model, baseURL string, fallbackModels ...[]ModelInf
 	}
 }
 
-func (p *OpenAIProvider) Name() string {
-	return p.name
-}
-
-func (p *OpenAIProvider) ModelName() string {
-	return p.model
-}
-
-func (p *OpenAIProvider) SetModel(model string) {
-	p.model = model
-}
-
-func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []ToolDefinition) (Response, error) {
-	var openaiMessages []openai.ChatCompletionMessage
-	for _, m := range messages {
-		openaiMessages = append(openaiMessages, openai.ChatCompletionMessage{
-			Role:    m.Role,
-			Content: m.Content,
-		})
-	}
-
-	var openaiTools []openai.Tool
-	for _, t := range tools {
-		openaiTools = append(openaiTools, openai.Tool{
-			Type: openai.ToolTypeFunction,
-			Function: &openai.FunctionDefinition{
-				Name:        t.Name,
-				Description: t.Description,
-				Parameters:  t.Parameters,
+// newHTTPClient returns a client and the http base URL to use with it.
+func newHTTPClient(baseURL string) (*http.Client, string) {
+	baseURL = strings.TrimRight(baseURL, "/")
+	if socket, ok := strings.CutPrefix(baseURL, "unix://"); ok {
+		transport := &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", socket)
 			},
-		})
+		}
+		return &http.Client{Transport: transport}, "http://unix/v1"
 	}
-
-	req := openai.ChatCompletionRequest{
-		Model:    p.model,
-		Messages: openaiMessages,
-	}
-	if len(openaiTools) > 0 {
-		req.Tools = openaiTools
-	}
-
-	resp, err := p.client.CreateChatCompletion(ctx, req)
-	if err != nil {
-		return Response{}, fmt.Errorf("openai chat completion: %w", err)
-	}
-
-	if len(resp.Choices) == 0 {
-		return Response{}, fmt.Errorf("no choices in response")
-	}
-
-	choice := resp.Choices[0].Message
-	var toolCalls []ToolCall
-	for _, tc := range choice.ToolCalls {
-		toolCalls = append(toolCalls, ToolCall{
-			Name:      tc.Function.Name,
-			Arguments: tc.Function.Arguments,
-		})
-	}
-
-	return Response{
-		Content:   choice.Content,
-		ToolCalls: toolCalls,
-	}, nil
+	return &http.Client{}, baseURL
 }
+
+// rootURL is the server root, where llama.cpp exposes /props and /tokenize.
+func (p *OpenAIProvider) rootURL() string {
+	return strings.TrimSuffix(p.baseURL, "/v1")
+}
+
+func (p *OpenAIProvider) Name() string          { return p.name }
+func (p *OpenAIProvider) ModelName() string     { return p.model }
+func (p *OpenAIProvider) SetModel(model string) { p.model = model }
+
+// ---- wire format -----------------------------------------------------------
+
+type wireFunction struct {
+	Name      string `json:"name,omitempty"`
+	Arguments string `json:"arguments"`
+}
+
+type wireToolCall struct {
+	Index    *int         `json:"index,omitempty"`
+	ID       string       `json:"id,omitempty"`
+	Type     string       `json:"type,omitempty"`
+	Function wireFunction `json:"function"`
+}
+
+type wireMessage struct {
+	Role       string         `json:"role"`
+	Content    string         `json:"content"`
+	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
+}
+
+type wireTool struct {
+	Type     string `json:"type"`
+	Function struct {
+		Name        string         `json:"name"`
+		Description string         `json:"description"`
+		Parameters  map[string]any `json:"parameters"`
+	} `json:"function"`
+}
+
+type chatRequest struct {
+	Model         string        `json:"model"`
+	Messages      []wireMessage `json:"messages"`
+	Tools         []wireTool    `json:"tools,omitempty"`
+	Stream        bool          `json:"stream"`
+	StreamOptions struct {
+		IncludeUsage bool `json:"include_usage"`
+	} `json:"stream_options"`
+}
+
+type streamChunk struct {
+	Choices []struct {
+		Delta struct {
+			Content          string         `json:"content"`
+			ReasoningContent string         `json:"reasoning_content"`
+			Reasoning        string         `json:"reasoning"`
+			ToolCalls        []wireToolCall `json:"tool_calls"`
+		} `json:"delta"`
+		FinishReason *string `json:"finish_reason"`
+	} `json:"choices"`
+	Usage *struct {
+		PromptTokens        int `json:"prompt_tokens"`
+		CompletionTokens    int `json:"completion_tokens"`
+		PromptTokensDetails *struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+	} `json:"usage"`
+	Timings *struct {
+		CacheN             int     `json:"cache_n"`
+		PromptN            int     `json:"prompt_n"`
+		PromptPerSecond    float64 `json:"prompt_per_second"`
+		PredictedN         int     `json:"predicted_n"`
+		PredictedPerSecond float64 `json:"predicted_per_second"`
+	} `json:"timings"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func toWireMessages(messages []Message) []wireMessage {
+	out := make([]wireMessage, 0, len(messages))
+	for _, m := range messages {
+		wm := wireMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		for _, tc := range m.ToolCalls {
+			wm.ToolCalls = append(wm.ToolCalls, wireToolCall{
+				ID:       tc.ID,
+				Type:     "function",
+				Function: wireFunction{Name: tc.Name, Arguments: tc.Arguments},
+			})
+		}
+		out = append(out, wm)
+	}
+	return out
+}
+
+// ---- chat ------------------------------------------------------------------
+
+func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []ToolDefinition, h StreamHandler) (Response, error) {
+	req := chatRequest{
+		Model:    p.model,
+		Messages: toWireMessages(messages),
+		Stream:   true,
+	}
+	req.StreamOptions.IncludeUsage = true
+	for _, t := range tools {
+		var wt wireTool
+		wt.Type = "function"
+		wt.Function.Name = t.Name
+		wt.Function.Description = t.Description
+		wt.Function.Parameters = t.Parameters
+		req.Tools = append(req.Tools, wt)
+	}
+
+	body, err := json.Marshal(req)
+	if err != nil {
+		return Response{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return Response{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	if p.apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
+	}
+
+	start := time.Now()
+	resp, err := p.http.Do(httpReq)
+	if err != nil {
+		return Response{}, fmt.Errorf("chat completion: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Response{}, httpError("chat completion", resp)
+	}
+
+	out, err := readStream(resp.Body, h)
+	if err != nil {
+		return out, err
+	}
+	if out.Usage.PredictedPerSecond == 0 && out.Usage.CompletionTokens > 0 {
+		if secs := time.Since(start).Seconds(); secs > 0 {
+			out.Usage.PredictedPerSecond = float64(out.Usage.CompletionTokens) / secs
+		}
+	}
+	return out, nil
+}
+
+// readStream assembles a streamed chat completion from server-sent events.
+func readStream(r io.Reader, h StreamHandler) (Response, error) {
+	var out Response
+	var content, reasoning strings.Builder
+	calls := map[int]*ToolCall{}
+
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		data, ok := strings.CutPrefix(line, "data:")
+		if !ok {
+			continue
+		}
+		data = strings.TrimSpace(data)
+		if data == "[DONE]" {
+			break
+		}
+
+		var chunk streamChunk
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return out, fmt.Errorf("decode stream chunk: %w", err)
+		}
+		if chunk.Error != nil {
+			return out, fmt.Errorf("engine error: %s", chunk.Error.Message)
+		}
+
+		for _, choice := range chunk.Choices {
+			d := choice.Delta
+			if r := d.ReasoningContent + d.Reasoning; r != "" {
+				reasoning.WriteString(r)
+				if h.OnReasoning != nil {
+					h.OnReasoning(r)
+				}
+			}
+			if d.Content != "" {
+				content.WriteString(d.Content)
+				if h.OnContent != nil {
+					h.OnContent(d.Content)
+				}
+			}
+			for i, tc := range d.ToolCalls {
+				idx := i
+				if tc.Index != nil {
+					idx = *tc.Index
+				}
+				call, ok := calls[idx]
+				if !ok {
+					call = &ToolCall{}
+					calls[idx] = call
+				}
+				if tc.ID != "" {
+					call.ID = tc.ID
+				}
+				call.Name += tc.Function.Name
+				call.Arguments += tc.Function.Arguments
+			}
+			if choice.FinishReason != nil {
+				out.FinishReason = *choice.FinishReason
+			}
+		}
+
+		if u := chunk.Usage; u != nil {
+			out.Usage.PromptTokens = u.PromptTokens
+			out.Usage.CompletionTokens = u.CompletionTokens
+			if u.PromptTokensDetails != nil {
+				out.Usage.CachedTokens = u.PromptTokensDetails.CachedTokens
+			}
+		}
+		if t := chunk.Timings; t != nil {
+			out.Usage.PromptPerSecond = t.PromptPerSecond
+			out.Usage.PredictedPerSecond = t.PredictedPerSecond
+			if t.CacheN > 0 {
+				out.Usage.CachedTokens = t.CacheN
+			}
+			if out.Usage.PromptTokens == 0 {
+				out.Usage.PromptTokens = t.CacheN + t.PromptN
+			}
+			if out.Usage.CompletionTokens == 0 {
+				out.Usage.CompletionTokens = t.PredictedN
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return out, fmt.Errorf("read stream: %w", err)
+	}
+
+	out.Content = content.String()
+	out.Reasoning = reasoning.String()
+
+	indexes := make([]int, 0, len(calls))
+	for idx := range calls {
+		indexes = append(indexes, idx)
+	}
+	sort.Ints(indexes)
+	for n, idx := range indexes {
+		call := *calls[idx]
+		if call.ID == "" {
+			call.ID = fmt.Sprintf("call_%d", n)
+		}
+		out.ToolCalls = append(out.ToolCalls, call)
+	}
+	return out, nil
+}
+
+// ---- models and engine info ------------------------------------------------
 
 func (p *OpenAIProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
-	models, err := p.client.ListModels(ctx)
-	if err != nil {
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := p.getJSON(ctx, p.baseURL+"/models", &payload); err != nil {
 		if len(p.fallbackModels) > 0 {
 			return p.fallbackModels, nil
 		}
@@ -126,16 +351,13 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	}
 
 	var result []ModelInfo
-	for _, m := range models.Models {
+	for _, m := range payload.Data {
 		if len(p.allowedModels) > 0 {
 			if _, ok := p.allowedModels[m.ID]; !ok {
 				continue
 			}
 		}
-		result = append(result, ModelInfo{
-			ID:   m.ID,
-			Name: m.ID,
-		})
+		result = append(result, ModelInfo{ID: m.ID, Name: m.ID})
 	}
 	if len(result) == 0 && len(p.fallbackModels) > 0 {
 		return p.fallbackModels, nil
@@ -143,7 +365,67 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	return result, nil
 }
 
-func toJSON(v any) json.RawMessage {
-	b, _ := json.Marshal(v)
-	return b
+// ContextSize asks a llama.cpp server for its context window.
+func (p *OpenAIProvider) ContextSize(ctx context.Context) (int, error) {
+	var props struct {
+		DefaultGenerationSettings struct {
+			NCtx int `json:"n_ctx"`
+		} `json:"default_generation_settings"`
+	}
+	if err := p.getJSON(ctx, p.rootURL()+"/props", &props); err != nil {
+		return 0, err
+	}
+	if props.DefaultGenerationSettings.NCtx <= 0 {
+		return 0, fmt.Errorf("engine did not report a context size")
+	}
+	return props.DefaultGenerationSettings.NCtx, nil
+}
+
+// Tokenize counts tokens with a llama.cpp server's own tokenizer.
+func (p *OpenAIProvider) Tokenize(ctx context.Context, text string) (int, error) {
+	body, _ := json.Marshal(map[string]string{"content": text})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.rootURL()+"/tokenize", bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, httpError("tokenize", resp)
+	}
+	var out struct {
+		Tokens []json.RawMessage `json:"tokens"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return 0, err
+	}
+	return len(out.Tokens), nil
+}
+
+func (p *OpenAIProvider) getJSON(ctx context.Context, url string, v any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	if p.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+p.apiKey)
+	}
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return httpError("GET "+url, resp)
+	}
+	return json.NewDecoder(resp.Body).Decode(v)
+}
+
+func httpError(what string, resp *http.Response) error {
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	return fmt.Errorf("%s: HTTP %d: %s", what, resp.StatusCode, strings.TrimSpace(string(snippet)))
 }

@@ -101,8 +101,12 @@ func TestLocalEndpointFromEnv(t *testing.T) {
 	if got := localEndpointFromEnv(&config.EnvConfig{BaseURL: "https://opencode.ai/zen/v1/"}); got != nil {
 		t.Fatalf("built-in remote profile: got %+v, want nil", got)
 	}
-	got := localEndpointFromEnv(&config.EnvConfig{BaseURL: " http://localhost:8080/v1/ ", Model: "qwen"})
-	if got == nil || got.Provider != localProviderSlug || got.BaseURL != "http://localhost:8080/v1" || got.Model != "qwen" {
-		t.Fatalf("local endpoint: got %+v", got)
+	got := localEndpointFromEnv(&config.EnvConfig{BaseURL: " http://localhost:9090/v1/ ", Model: "qwen", APIKey: "k"})
+	if got == nil || got.Provider != localProviderSlug || got.BaseURL != "http://localhost:9090/v1" || got.Model != "qwen" || got.APIKey != "k" {
+		t.Fatalf("custom endpoint: got %+v", got)
+	}
+	got = localEndpointFromEnv(&config.EnvConfig{BaseURL: "http://127.0.0.1:8080/v1", APIKey: "remote-key"})
+	if got == nil || got.Provider != "llamacpp" || got.APIKey != "" {
+		t.Fatalf("known local engine: got %+v", got)
 	}
 }

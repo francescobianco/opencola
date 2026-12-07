@@ -59,11 +59,13 @@ still carries the previous direction, a pilot for the Freebuff CLI. Today:
 
 | Component | State |
 |---|---|
-| Native agent loop (default) | Works. Supports any OpenAI-compatible endpoint, including local servers such as llama.cpp `llama-server`, Ollama, LM Studio and vLLM. |
+| Native agent loop (default) | Works. Streams answers and reasoning, uses the proper tool-call protocol and keeps a stable prompt prefix so the engine's KV cache is reused. |
+| Local engines | Works. llama.cpp, Ollama, LM Studio and vLLM are detected on their default ports. Any OpenAI-compatible server works over http or a unix socket. |
+| Engine readout | Works. The status bar shows context used against the engine's window, and decode speed. Each run ends with a summary of tokens, cache hits and prefill/decode speed. |
 | Tools: `read_file`, `write_file`, `exec` | Work. They are basic and not yet optimized for same-machine use. |
 | Freebuff pilot (`--freebuff`) | Legacy. Kept behind a flag and due to be retired. |
 | VT emulator / headless pilot | Experimental, from the Freebuff era. See [docs/archive](docs/archive/). |
-| Same-machine optimizations | Not built yet. See the [roadmap](docs/ROADMAP.md). |
+| Oracle mode, parallel lanes, context packs | Designed, not built yet. See [ORACLE.md](docs/ORACLE.md) and the [roadmap](docs/ROADMAP.md). |
 
 ## Install
 
@@ -89,15 +91,9 @@ or Ollama:
 ollama serve   # listens on http://localhost:11434/v1
 ```
 
-Point OpenCola at it in `~/.opencolarc`:
-
-```bash
-OPENAI_BASE_URL=http://localhost:8080/v1
-# OPENAI_MODEL=qwen2.5-coder-7b-instruct   optional: defaults to the first model the server lists
-# OPENAI_API_KEY=...                       optional: local servers usually don't need one
-```
-
-Then run it, optionally with a task straight away:
+Then just run OpenCola. It finds the engine on its own: llama.cpp on `:8080`,
+Ollama on `:11434`, LM Studio on `:1234` and vLLM on `:8000`, in that order.
+It uses whatever model the engine has loaded.
 
 ```bash
 ./opencola
@@ -105,15 +101,34 @@ Then run it, optionally with a task straight away:
 ./opencola --cwd ~/my-project
 ```
 
-A custom `OPENAI_BASE_URL` always takes precedence over remote providers saved
-with `/connect`.
+### Choosing the endpoint
+
+OpenCola picks the endpoint in this order, same machine first:
+
+1. `OPENAI_BASE_URL` in `~/.opencolarc`, when it isn't a built-in remote
+   provider. Use this for an engine on another port or a unix socket.
+2. A local engine answering on its default port. Skip this step with
+   `--no-detect`.
+3. The remote provider saved with `/connect`.
+
+```bash
+# ~/.opencolarc
+OPENAI_BASE_URL=http://127.0.0.1:8081/v1     # or unix:///run/llama.sock
+# OPENAI_MODEL=...                           optional: defaults to the first model the engine serves
+# OPENAI_API_KEY=...                         optional: local engines usually don't need one
+```
+
+Local endpoints are never written to `config.json`.
 
 ## Commands (native agent loop)
 
 | Command | Description |
 |---|---|
 | `<prompt>` + Enter | Send a task to the agent |
-| `/connect <provider>` | Connect to a built-in remote provider |
+| `/connect <engine> [url]` | Connect to a local engine: `llamacpp`, `ollama`, `lmstudio`, `vllm` |
+| `/connect local <url>` | Connect to any engine on this machine (`http://…` or `unix:///…`) |
+| `/connect <provider>` | Connect to a built-in remote provider (asks for an API key) |
+| `/status` | Show provider, model, context and speed |
 | `/models` | List the models available on the endpoint |
 | `/model <slug>` | Switch model |
 | `/reset` | Clear the conversation |
@@ -125,6 +140,7 @@ with `/connect`.
 | Flag | Description |
 |---|---|
 | `--cwd <dir>` | Working directory (default: current directory) |
+| `--no-detect` | Don't look for a local engine on the default ports |
 | `--freebuff` | Legacy: pilot the Freebuff CLI in a pty instead of the native agent |
 | `--continue` | Legacy: continue the last Freebuff conversation (only with `--freebuff`) |
 | `-h`, `--help` | Show help |
@@ -146,12 +162,14 @@ is now the default.
 ```
 main.go          entry point
 cmd/cli.go       arg parsing, mode dispatch, native agent TUI
+cmd/engines.go   local engine profiles and detection
+cmd/stream.go    streaming output, engine stats, connection helpers
 cmd/input.go     readline: history, tab completion, multi-line editing
 cmd/terminal.go  terminal size via ioctl
 cmd/pilot.go     legacy Freebuff pty pilot
 cmd/vt.go        minimal VT screen emulator (headless pilot, experimental)
 agent/           agent loop and tool orchestration
-provider/        Provider interface and OpenAI-compatible implementation
+provider/        Provider interface and a small streaming OpenAI-compatible client (http or unix socket)
 session/         conversation history
 tools/           read_file, write_file, exec
 config/          JSON and .env config loading

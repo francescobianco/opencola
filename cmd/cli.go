@@ -21,6 +21,7 @@ const author = "by Francesco Bianco <bianco@javanile.org>"
 
 type runOptions struct {
 	freebuff  bool
+	noDetect  bool
 	continueS bool
 	cwd       string
 	prompt    string
@@ -62,7 +63,7 @@ func Run() error {
 			return fmt.Errorf("--cwd: %w", err)
 		}
 	}
-	return runAgentMode(opts.prompt)
+	return runAgentMode(opts.prompt, !opts.noDetect)
 }
 
 func parseArgs(args []string) (runOptions, error) {
@@ -73,6 +74,8 @@ func parseArgs(args []string) (runOptions, error) {
 		switch arg {
 		case "--freebuff":
 			opts.freebuff = true
+		case "--no-detect":
+			opts.noDetect = true
 		case "--api":
 			// Deprecated: the native agent loop is now the default mode.
 		case "--continue":
@@ -110,19 +113,26 @@ func printUsage() {
 	fmt.Println()
 	fmt.Println("Flags:")
 	fmt.Println("  --cwd <dir>     working directory (default: current dir)")
+	fmt.Println("  --no-detect     don't look for a local engine (llama.cpp, Ollama, LM Studio, vLLM)")
 	fmt.Println("  --freebuff      legacy: pilot the freebuff CLI in a pty instead of the native agent")
 	fmt.Println("  --continue      legacy: continue the last freebuff conversation (with --freebuff)")
 	fmt.Println("  -h, --help      show this help")
 	fmt.Println("  -v, --version   print version")
 	fmt.Println()
-	fmt.Println("Model endpoint (~/.opencolarc):")
+	fmt.Println("Model endpoint, first match wins:")
+	fmt.Println("  1. OPENAI_BASE_URL in ~/.opencolarc, when it is not a remote provider")
+	fmt.Println("  2. a local engine answering on its default port:")
+	fmt.Println("     llama.cpp :8080, Ollama :11434, LM Studio :1234, vLLM :8000")
+	fmt.Println("  3. the remote provider saved with /connect")
+	fmt.Println()
+	fmt.Println("~/.opencolarc:")
 	fmt.Println("  OPENAI_BASE_URL=http://localhost:8080/v1   any OpenAI-compatible server on this machine")
 	fmt.Println("  OPENAI_MODEL=<model>                       optional; defaults to the first model served")
 	fmt.Println("  OPENAI_API_KEY=<key>                       optional for local servers")
 	fmt.Println()
 	fmt.Println("Inside opencola:")
 	fmt.Println("  <prompt> + Enter    run a task")
-	fmt.Println("  /help /models /model /reset /clear /status /quit")
+	fmt.Println("  /help /connect /models /model /reset /clear /status /quit")
 	fmt.Println()
 }
 
@@ -132,6 +142,12 @@ type providerProfile struct {
 	BaseURL      string
 	DefaultModel string
 	Models       []provider.ModelInfo
+	Local        bool // an engine on this machine: no API key, model from the engine
+}
+
+// allProviderProfiles lists local engines first, then remote providers.
+func allProviderProfiles() []providerProfile {
+	return append(append([]providerProfile{}, localEngineProfiles...), providerProfiles...)
 }
 
 var providerProfiles = []providerProfile{
@@ -173,12 +189,21 @@ type TUI struct {
 	input       *InputReader
 	models      []provider.ModelInfo
 	modelsKey   string
+	activeLocal bool           // the active provider is an engine on this machine
+	ctxSize     int            // engine context window, 0 if unknown
+	usage       provider.Usage // last model call
+	streamed    bool           // the current run has printed model output
+	midLine     bool           // the cursor is in the middle of streamed output
+	streamKind  int            // 0 none, 1 reasoning, 2 content
+	streamFresh bool           // drop leading newlines of the next output block
+	runCalls    int            // model calls in the current run
+	runTokens   int            // tokens generated in the current run
 	spinning    bool
 	spinnerMu   sync.Mutex
 	spinnerDone chan struct{}
 }
 
-func runAgentMode(initialPrompt string) error {
+func runAgentMode(initialPrompt string, detect bool) error {
 	fmt.Print("\033[2J\033[H")
 
 	cfgPath := config.DefaultConfigPath()
@@ -190,10 +215,15 @@ func runAgentMode(initialPrompt string) error {
 	envPath := config.DefaultEnvPath()
 	envCfg := config.LoadEnv(envPath)
 
-	// A custom OPENAI_BASE_URL in ~/.opencolarc (typically a server on this
-	// machine) takes precedence over any saved remote provider. It lives only
-	// in ~/.opencolarc and is never written to config.json.
+	// Same machine first. A non-remote OPENAI_BASE_URL in ~/.opencolarc wins,
+	// then a local engine found on its default port, then the saved remote
+	// provider. Local endpoints are never written to config.json.
 	local := localEndpointFromEnv(envCfg)
+	if local == nil && detect {
+		if engine := detectLocalEngine(context.Background(), localEngineProfiles, 500*time.Millisecond); engine != nil {
+			local = engine.providerConfig()
+		}
+	}
 	if local == nil && envCfg.APIKey != "" && cfg.ActiveProvider() == nil {
 		profile := mustProviderProfile("opencode")
 		cfg.AddProvider(config.ProviderConfig{
@@ -213,23 +243,7 @@ func runAgentMode(initialPrompt string) error {
 	}
 
 	ag := agent.New(nil, toolList)
-
-	active := local
-	if active == nil {
-		active = cfg.ActiveProvider()
-	}
-	if p := active; p != nil && (p.APIKey != "" || p.Provider == localProviderSlug) {
-		prov := newProvider(p.Provider, p.APIKey, p.Model, normalizeProviderBaseURL(p.Provider, p.BaseURL))
-		if p.Model == "" {
-			// Local servers usually serve a single model: use whatever is loaded.
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			if models, err := prov.ListModels(ctx); err == nil && len(models) > 0 {
-				prov.SetModel(models[0].ID)
-			}
-			cancel()
-		}
-		ag.SetProvider(prov)
-	}
+	ag.SetSystemPrompt(systemPrompt())
 
 	tui := &TUI{
 		ag:          ag,
@@ -241,6 +255,14 @@ func runAgentMode(initialPrompt string) error {
 		input:       NewInputReader(),
 		spinning:    false,
 		spinnerDone: make(chan struct{}),
+	}
+
+	active := local
+	if active == nil {
+		active = cfg.ActiveProvider()
+	}
+	if p := active; p != nil && (p.APIKey != "" || isLocalProvider(p.Provider)) {
+		tui.connect(p)
 	}
 
 	tui.input.LoadHistory(config.DefaultHistoryPath())
@@ -298,19 +320,26 @@ func runAgentMode(initialPrompt string) error {
 		}
 
 		tui.enableSpinner()
+		tui.beginRun()
+		started := time.Now()
 		output, err := tui.ag.RunWithHooks(tui.ctx, line, agent.RunHooks{
-			OnLog: tui.renderEventLog,
+			OnLog:       tui.renderEventLog,
+			OnContent:   func(d string) { tui.streamWrite(d, 2) },
+			OnReasoning: func(d string) { tui.streamWrite(d, 1) },
+			OnUsage:     tui.recordUsage,
 		})
 		tui.disableSpinner()
+		tui.endStreamLine()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			tui.renderStatusBar()
 			continue
 		}
 
-		tui.renderStatusBar()
-		tui.renderEventLog("assistant response ready")
-		fmt.Println(output)
+		if !tui.streamed && output != "" {
+			fmt.Println(output)
+		}
+		tui.renderEventLog(tui.usageSummary(time.Since(started)))
 		fmt.Println()
 		tui.renderStatusBar()
 	}
@@ -418,6 +447,9 @@ func (t *TUI) renderStatusBar() {
 
 	logo := fmt.Sprintf(" OpenCola v%s ", version)
 	rest := fmt.Sprintf(" Provider: %s  Model: %s  Status: %s ", provName, modelName, status)
+	if t.ag.IsConnected() {
+		rest += t.engineStats()
+	}
 	if spinning {
 		rest += frame
 	}
@@ -452,6 +484,7 @@ func (t *TUI) renderStatusBar() {
 }
 
 func (t *TUI) renderEventLog(message string) {
+	t.endStreamLine()
 	ts := time.Now().Format("15:04:05")
 	terminalMu.Lock()
 	fmt.Printf("\033[%d;1H\033[2K", t.contentBottomRow())
@@ -467,7 +500,8 @@ func (t *TUI) handleCommand(input string) bool {
 	switch cmd {
 	case "/help":
 		fmt.Println("Available commands:")
-		fmt.Println("  /connect <provider>        Connect to a provider")
+		fmt.Println("  /connect <provider>        Connect to a provider: " + strings.Join(providerSlugs(), ", "))
+		fmt.Println("  /connect local <url>       Connect to an engine on this machine (http or unix:// socket)")
 		fmt.Println("  /model <slug>              Select a model")
 		fmt.Println("  /models                    Open model selector")
 		fmt.Println("  /reset                     Reset conversation")
@@ -484,7 +518,23 @@ func (t *TUI) handleCommand(input string) bool {
 		}
 
 		provType := parts[1]
+		if provType == localProviderSlug {
+			if len(parts) < 3 {
+				fmt.Println("Usage: /connect local <base-url>   e.g. http://127.0.0.1:8080/v1 or unix:///run/llama.sock")
+				return false
+			}
+			t.connectLocal(&config.ProviderConfig{Name: localProviderSlug, Provider: localProviderSlug, BaseURL: parts[2]})
+			return false
+		}
 		profile, ok := findProviderProfile(provType)
+		if ok && profile.Local {
+			base := profile.BaseURL
+			if len(parts) >= 3 {
+				base = parts[2]
+			}
+			t.connectLocal(&config.ProviderConfig{Name: profile.Label, Provider: profile.Slug, BaseURL: base})
+			return false
+		}
 		if !ok {
 			fmt.Printf("Unknown provider: %s\n", provType)
 			fmt.Printf("Available: %s\n", strings.Join(providerLabels(), ", "))
@@ -504,13 +554,15 @@ func (t *TUI) handleCommand(input string) bool {
 		}
 
 		baseURL := profile.BaseURL
-		prov := newProvider(profile.Slug, apiKey, profile.DefaultModel, baseURL)
-
-		t.ag.SetProvider(prov)
-		t.models = nil
-		t.modelsKey = ""
+		t.connect(&config.ProviderConfig{
+			Name:     profile.Label,
+			Provider: profile.Slug,
+			APIKey:   apiKey,
+			BaseURL:  baseURL,
+			Model:    profile.DefaultModel,
+		})
 		t.cfg.AddProvider(config.ProviderConfig{
-			Name:     prov.Name(),
+			Name:     profile.Label,
 			Provider: profile.Slug,
 			APIKey:   apiKey,
 			BaseURL:  baseURL,
@@ -523,6 +575,7 @@ func (t *TUI) handleCommand(input string) bool {
 		t.envCfg.Save(t.envPath)
 
 		fmt.Printf("Connected to %s\n", profile.Label)
+		t.renderStatusBar()
 
 	case "/model", "/models":
 		if !t.ag.IsConnected() {
@@ -559,6 +612,11 @@ func (t *TUI) handleCommand(input string) bool {
 		t.renderInitialLayout(false)
 
 	case "/status":
+		if t.ag.IsConnected() {
+			fmt.Printf("Provider: %s  Model: %s%s\n", t.ag.ProviderName(), t.ag.ModelName(), t.engineStats())
+		} else {
+			fmt.Println("Not connected. Start a local engine or use /connect.")
+		}
 		t.renderStatusBar()
 
 	case "/spin":
@@ -584,7 +642,7 @@ func (t *TUI) refreshInputModelOptions() {
 
 	key := t.ag.ProviderName()
 	if key != t.modelsKey || len(t.models) == 0 {
-		if profile, ok := findProviderProfileByLabel(key); ok {
+		if profile, ok := findProviderProfileByLabel(key); ok && len(profile.Models) > 0 {
 			t.models = profile.Models
 			t.modelsKey = key
 		} else {
@@ -616,7 +674,7 @@ func (t *TUI) selectModel(slug string) (string, bool) {
 	}
 
 	t.ag.SetModel(slug)
-	if active := t.cfg.ActiveProvider(); active != nil && t.ag.ProviderName() != localProviderSlug {
+	if active := t.cfg.ActiveProvider(); active != nil && !t.activeLocal {
 		active.Model = slug
 		_ = t.cfg.Save(t.cfgPath)
 	}
@@ -828,7 +886,8 @@ func showModelMenu(models []provider.ModelInfo) string {
 const localProviderSlug = "local"
 
 // localEndpointFromEnv returns a provider for OPENAI_BASE_URL when it points
-// somewhere other than a built-in remote profile, or nil.
+// somewhere other than a built-in remote profile, or nil. A URL matching a
+// known local engine gets that engine's name and no API key.
 func localEndpointFromEnv(env *config.EnvConfig) *config.ProviderConfig {
 	baseURL := strings.TrimRight(strings.TrimSpace(env.BaseURL), "/")
 	if baseURL == "" {
@@ -837,6 +896,16 @@ func localEndpointFromEnv(env *config.EnvConfig) *config.ProviderConfig {
 	for _, profile := range providerProfiles {
 		if strings.TrimRight(profile.BaseURL, "/") == baseURL {
 			return nil
+		}
+	}
+	for _, profile := range localEngineProfiles {
+		if strings.TrimRight(profile.BaseURL, "/") == baseURL {
+			return &config.ProviderConfig{
+				Name:     profile.Label,
+				Provider: profile.Slug,
+				BaseURL:  baseURL,
+				Model:    env.Model,
+			}
 		}
 	}
 	return &config.ProviderConfig{
@@ -864,11 +933,14 @@ func normalizeProviderBaseURL(slug string, baseURL string) string {
 	if !ok {
 		return firstNonEmpty(baseURL, "https://api.openai.com/v1")
 	}
+	if profile.Local {
+		return firstNonEmpty(baseURL, profile.BaseURL)
+	}
 	return profile.BaseURL
 }
 
 func findProviderProfile(slug string) (providerProfile, bool) {
-	for _, profile := range providerProfiles {
+	for _, profile := range allProviderProfiles() {
 		if profile.Slug == slug {
 			return profile, true
 		}
@@ -877,7 +949,7 @@ func findProviderProfile(slug string) (providerProfile, bool) {
 }
 
 func findProviderProfileByLabel(label string) (providerProfile, bool) {
-	for _, profile := range providerProfiles {
+	for _, profile := range allProviderProfiles() {
 		if profile.Label == label {
 			return profile, true
 		}
@@ -895,7 +967,7 @@ func mustProviderProfile(slug string) providerProfile {
 
 func providerSlugs() []string {
 	slugs := make([]string, 0, len(providerProfiles))
-	for _, profile := range providerProfiles {
+	for _, profile := range allProviderProfiles() {
 		slugs = append(slugs, profile.Slug)
 	}
 	return slugs
@@ -903,7 +975,7 @@ func providerSlugs() []string {
 
 func providerLabels() []string {
 	labels := make([]string, 0, len(providerProfiles))
-	for _, profile := range providerProfiles {
+	for _, profile := range allProviderProfiles() {
 		labels = append(labels, fmt.Sprintf("%s (%s)", profile.Label, profile.Slug))
 	}
 	return labels

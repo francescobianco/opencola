@@ -19,6 +19,10 @@ func (s *Session) AddMessage(role, content string) {
 	})
 }
 
+func (s *Session) Add(m provider.Message) {
+	s.Messages = append(s.Messages, m)
+}
+
 func (s *Session) Clear() {
 	s.Messages = make([]provider.Message, 0)
 }

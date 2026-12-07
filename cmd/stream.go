@@ -1,0 +1,188 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/francescobianco/opencola/config"
+	"github.com/francescobianco/opencola/provider"
+)
+
+// systemPrompt opens every conversation. It must stay byte-identical for the
+// whole session: it is the start of the prompt prefix the engine caches.
+func systemPrompt() string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = "."
+	}
+	return "You are OpenCola, a coding agent running on the user's own machine, next to the model that powers you.\n" +
+		"Working directory: " + cwd + "\n" +
+		"Use the tools to inspect and change files and to run shell commands. " +
+		"Read only what you need, prefer small targeted changes, and keep answers short and concrete."
+}
+
+// connect makes p the active provider. For an engine on this machine it also
+// picks the loaded model when none is configured and reads the context size.
+func (t *TUI) connect(p *config.ProviderConfig) {
+	prov := newProvider(p.Provider, p.APIKey, p.Model, normalizeProviderBaseURL(p.Provider, p.BaseURL))
+	t.activeLocal = isLocalProvider(p.Provider)
+	t.ctxSize = 0
+	t.usage = provider.Usage{}
+	t.models = nil
+	t.modelsKey = ""
+
+	if t.activeLocal {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if p.Model == "" {
+			if models, err := prov.ListModels(ctx); err == nil && len(models) > 0 {
+				prov.SetModel(models[0].ID)
+			}
+		}
+		if engine, ok := prov.(provider.Engine); ok {
+			if n, err := engine.ContextSize(ctx); err == nil {
+				t.ctxSize = n
+			}
+		}
+	}
+	t.ag.SetProvider(prov)
+}
+
+// connectLocal checks that a local engine answers, connects to it and makes it
+// the endpoint in ~/.opencolarc.
+func (t *TUI) connectLocal(p *config.ProviderConfig) {
+	prov := newProvider(p.Provider, "", "", normalizeProviderBaseURL(p.Provider, p.BaseURL))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	models, err := prov.ListModels(ctx)
+	cancel()
+	if err != nil {
+		fmt.Printf("Cannot reach %s at %s: %v\n", p.Name, p.BaseURL, err)
+		return
+	}
+	if len(models) > 0 {
+		p.Model = models[0].ID
+	}
+	t.connect(p)
+
+	t.envCfg.BaseURL = p.BaseURL
+	t.envCfg.Model = ""
+	_ = t.envCfg.Save(t.envPath)
+
+	fmt.Printf("Connected to %s at %s, model %s\n", p.Name, p.BaseURL, t.ag.ModelName())
+	t.renderStatusBar()
+}
+
+func (t *TUI) beginRun() {
+	t.streamed, t.midLine, t.streamKind = false, false, 0
+	t.runCalls, t.runTokens = 0, 0
+}
+
+// streamWrite prints model output as it arrives. kind is 1 for reasoning,
+// shown dimmed, and 2 for the answer.
+func (t *TUI) streamWrite(delta string, kind int) {
+	terminalMu.Lock()
+	defer terminalMu.Unlock()
+
+	if kind != t.streamKind {
+		if t.midLine {
+			fmt.Print("\r\n")
+			t.midLine = false
+		}
+		t.streamKind = kind
+		t.streamFresh = true
+	}
+	if t.streamFresh {
+		delta = strings.TrimLeft(delta, "\r\n")
+		if delta == "" {
+			return
+		}
+		t.streamFresh = false
+	}
+
+	if !t.midLine {
+		fmt.Printf("\033[%d;1H\033[2K", t.contentBottomRow())
+	}
+	text := strings.ReplaceAll(delta, "\n", "\r\n")
+	if kind == 1 {
+		fmt.Print("\033[2m" + text + "\033[0m")
+	} else {
+		fmt.Print(text)
+	}
+	t.streamed = true
+	t.midLine = !strings.HasSuffix(delta, "\n")
+}
+
+// endStreamLine finishes a partly written output line, so that whatever comes
+// next starts on a line of its own.
+func (t *TUI) endStreamLine() {
+	terminalMu.Lock()
+	defer terminalMu.Unlock()
+	if t.midLine {
+		fmt.Print("\033[0m\r\n")
+		t.midLine = false
+	}
+	t.streamKind = 0
+}
+
+func (t *TUI) recordUsage(u provider.Usage) {
+	t.usage = u
+	t.runCalls++
+	t.runTokens += u.CompletionTokens
+	t.renderStatusBar()
+}
+
+// engineStats is the context and speed readout for the status bar.
+func (t *TUI) engineStats() string {
+	var parts []string
+	used := t.usage.PromptTokens + t.usage.CompletionTokens
+	switch {
+	case t.ctxSize > 0:
+		parts = append(parts, fmt.Sprintf("ctx %s/%s %d%%", formatTokens(used), formatTokens(t.ctxSize), used*100/t.ctxSize))
+	case used > 0:
+		parts = append(parts, "ctx "+formatTokens(used))
+	}
+	if t.usage.PredictedPerSecond > 0 {
+		parts = append(parts, fmt.Sprintf("%.1f tok/s", t.usage.PredictedPerSecond))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " " + strings.Join(parts, "  ") + " "
+}
+
+// usageSummary is the line printed when a run finishes.
+func (t *TUI) usageSummary(elapsed time.Duration) string {
+	s := fmt.Sprintf("done in %.1fs", elapsed.Seconds())
+	if t.runCalls == 0 {
+		return s
+	}
+	calls := "call"
+	if t.runCalls > 1 {
+		calls = "calls"
+	}
+	s += fmt.Sprintf(" · %d model %s · %s tokens generated", t.runCalls, calls, formatTokens(t.runTokens))
+	u := t.usage
+	if u.PromptTokens > 0 {
+		s += fmt.Sprintf(" · last prompt %s", formatTokens(u.PromptTokens))
+		if u.CachedTokens > 0 {
+			s += fmt.Sprintf(" (%s cached)", formatTokens(u.CachedTokens))
+		}
+	}
+	if u.PromptPerSecond > 0 {
+		s += fmt.Sprintf(" · prefill %.0f tok/s", u.PromptPerSecond)
+	}
+	if u.PredictedPerSecond > 0 {
+		s += fmt.Sprintf(" · decode %.1f tok/s", u.PredictedPerSecond)
+	}
+	return s
+}
+
+func formatTokens(n int) string {
+	if n < 1000 {
+		return fmt.Sprintf("%d", n)
+	}
+	return fmt.Sprintf("%.1fk", float64(n)/1000)
+}

@@ -1,0 +1,105 @@
+package agent
+
+import (
+	"context"
+	"testing"
+
+	"github.com/francescobianco/opencola/provider"
+	"github.com/francescobianco/opencola/tools"
+)
+
+type scriptedProvider struct {
+	responses []provider.Response
+	calls     [][]provider.Message
+	toolNames [][]string
+}
+
+func (p *scriptedProvider) Name() string      { return "scripted" }
+func (p *scriptedProvider) ModelName() string { return "m" }
+func (p *scriptedProvider) SetModel(string)   {}
+func (p *scriptedProvider) ListModels(context.Context) ([]provider.ModelInfo, error) {
+	return nil, nil
+}
+func (p *scriptedProvider) Chat(_ context.Context, msgs []provider.Message, defs []provider.ToolDefinition, h provider.StreamHandler) (provider.Response, error) {
+	p.calls = append(p.calls, append([]provider.Message(nil), msgs...))
+	var names []string
+	for _, d := range defs {
+		names = append(names, d.Name)
+	}
+	p.toolNames = append(p.toolNames, names)
+	r := p.responses[len(p.calls)-1]
+	if h.OnContent != nil && r.Content != "" {
+		h.OnContent(r.Content)
+	}
+	return r, nil
+}
+
+type echoTool struct{ name string }
+
+func (e echoTool) Name() string               { return e.name }
+func (e echoTool) Description() string        { return "echo" }
+func (e echoTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
+func (e echoTool) Execute(_ context.Context, args string) (string, error) {
+	return e.name + ":" + args, nil
+}
+
+func TestRunUsesToolProtocol(t *testing.T) {
+	p := &scriptedProvider{responses: []provider.Response{
+		{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "b", Arguments: `{"x":1}`}}},
+		{Content: "done", Usage: provider.Usage{CompletionTokens: 2}},
+	}}
+	ag := New(p, []tools.Tool{echoTool{"c"}, echoTool{"a"}, echoTool{"b"}})
+	ag.SetSystemPrompt("sys")
+
+	var streamed string
+	var usages int
+	out, err := ag.RunWithHooks(context.Background(), "go", RunHooks{
+		OnContent: func(d string) { streamed += d },
+		OnUsage:   func(provider.Usage) { usages++ },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "done" || streamed != "done" || usages != 2 {
+		t.Fatalf("out %q streamed %q usages %d", out, streamed, usages)
+	}
+
+	second := p.calls[1]
+	roles := []string{"system", "user", "assistant", "tool"}
+	if len(second) != len(roles) {
+		t.Fatalf("messages: %+v", second)
+	}
+	for i, role := range roles {
+		if second[i].Role != role {
+			t.Fatalf("message %d role %q, want %q", i, second[i].Role, role)
+		}
+	}
+	if len(second[2].ToolCalls) != 1 || second[2].ToolCalls[0].ID != "c1" {
+		t.Errorf("assistant tool call not kept: %+v", second[2])
+	}
+	if second[3].ToolCallID != "c1" || second[3].Content != `b:{"x":1}` {
+		t.Errorf("tool result: %+v", second[3])
+	}
+
+	// Tool order is registration order on every call (stable prompt prefix).
+	for _, names := range p.toolNames {
+		if len(names) != 3 || names[0] != "c" || names[1] != "a" || names[2] != "b" {
+			t.Fatalf("tool order %v", names)
+		}
+	}
+}
+
+func TestRunUnknownToolIsReportedToModel(t *testing.T) {
+	p := &scriptedProvider{responses: []provider.Response{
+		{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "nope"}}},
+		{Content: "ok"},
+	}}
+	ag := New(p, nil)
+	if _, err := ag.Run(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	last := p.calls[1][len(p.calls[1])-1]
+	if last.Role != "tool" || last.Content != `error: unknown tool "nope"` {
+		t.Fatalf("got %+v", last)
+	}
+}

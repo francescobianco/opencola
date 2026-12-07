@@ -19,15 +19,21 @@ dependency, not by date.
 - [ ] Remove the Freebuff pilot (`cmd/pilot.go`, `cmd/vt.go`, captures) once
       nothing depends on it.
 
-## Phase 1: First-class local engines
+## Phase 1: First-class local engines (done)
 
-- [ ] Built-in provider profiles for local engines: llama.cpp `llama-server`,
-      Ollama, LM Studio, vLLM. Use sensible default ports and auto-detection
-      of running servers on localhost.
-- [ ] Unix-socket transport where the engine supports it.
-- [ ] Streaming responses in the TUI.
-- [ ] Exact token counting through the engine tokenizer (`/tokenize`), shown
-      in the status bar as used / available context.
+- [x] Built-in provider profiles for local engines: llama.cpp `llama-server`,
+      Ollama, LM Studio, vLLM, with auto-detection on their default ports.
+- [x] Unix-socket transport (`unix:///path/to/engine.sock`).
+- [x] Streaming responses in the TUI, with reasoning shown dimmed.
+- [x] Exact token counts from the engine, shown in the status bar as used /
+      available context (window read from llama.cpp `/props`). Each run ends
+      with a summary of cache reuse and prefill/decode speed.
+- [x] `Tokenize` through the engine tokenizer (llama.cpp `/tokenize`),
+      available to the context budgeting of phase 2.
+- [x] Proper tool-call protocol (assistant `tool_calls` + `tool` messages)
+      and a stable tool order, required by chat templates and by the cache.
+- [x] Own streaming client instead of an SDK, to read engine-specific fields
+      (`reasoning_content`, llama.cpp `timings` and `cache_n`).
 
 ## Phase 2: Cache-friendly context
 
