@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/francescobianco/opencola/agent"
@@ -33,7 +34,18 @@ type Runner struct {
 	Commit     bool          // commit the workspace after each cycle (git)
 	NotesLimit int           // characters of notes kept between cycles
 	History    int           // recent cycles shown in the brief
+	NoControl  bool          // don't open the control socket
+
+	mu       sync.Mutex // state.json, guidance, chat, pause
+	ctl      *control
+	guidance []string // operator messages not yet seen by a cycle
+	chat     []chatTurn
+	paused   bool
+	resume   chan struct{}
+	cycleNow int
 }
+
+type chatTurn struct{ who, text string }
 
 func (r *Runner) defaults() {
 	if r.MaxSteps <= 0 {
@@ -48,7 +60,131 @@ func (r *Runner) defaults() {
 	if r.Out == nil {
 		r.Out = io.Discard
 	}
+	r.resume = make(chan struct{}, 1)
 }
+
+// logf prints a line and sends it to attached clients.
+func (r *Runner) logf(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	fmt.Fprintln(r.Out, line)
+	r.ctl.broadcast(Event{"type": "log", "text": line})
+}
+
+// updateLive changes state.json under the runner's lock.
+func (r *Runner) updateLive(change func(*State)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st := r.Quest.State()
+	change(&st)
+	_ = r.Quest.saveState(st)
+}
+
+func (r *Runner) activity(text string) {
+	r.updateLive(func(s *State) { s.Activity = text })
+	r.ctl.broadcast(Event{"type": "activity", "text": text})
+}
+
+// ---- operator input --------------------------------------------------------
+
+func (r *Runner) addGuidance(from, text string) {
+	r.mu.Lock()
+	r.guidance = append(r.guidance, from+": "+text)
+	r.chat = append(r.chat, chatTurn{from, text})
+	r.mu.Unlock()
+	r.Quest.appendChat(from, text)
+}
+
+func (r *Runner) takeGuidance() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g := r.guidance
+	r.guidance = nil
+	return g
+}
+
+func (r *Runner) recordChat(who, text string) {
+	r.mu.Lock()
+	r.chat = append(r.chat, chatTurn{who, text})
+	if len(r.chat) > 12 {
+		r.chat = r.chat[len(r.chat)-12:]
+	}
+	r.mu.Unlock()
+	r.Quest.appendChat(who, text)
+}
+
+func (r *Runner) setDirection(text string) {
+	_ = r.Quest.saveDirection(text)
+	r.logf("direction: %s", orDash(text))
+}
+
+func (r *Runner) setPaused(p bool) {
+	r.mu.Lock()
+	r.paused = p
+	r.mu.Unlock()
+	r.updateLive(func(s *State) { s.Paused = p })
+	if !p {
+		select {
+		case r.resume <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (r *Runner) isPaused() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.paused
+}
+
+func (r *Runner) chatPrompt(from, text string) string {
+	q := r.Quest
+	var b strings.Builder
+	fmt.Fprintf(&b, "Quest: %s\n", q.Objective)
+	if d := q.Direction(); d != "" {
+		fmt.Fprintf(&b, "Standing direction from the operator: %s\n", d)
+	}
+	fmt.Fprintf(&b, "\nQuest notes:\n%s\n", orDash(q.Notes()))
+	if recent := q.RecentCycles(1); len(recent) > 0 {
+		fmt.Fprintf(&b, "\nLast cycle:\n%s\n", compact(recent[0], 600))
+	}
+	st := q.State()
+	fmt.Fprintf(&b, "\nRight now: %s\n", orDash(st.Activity))
+	r.mu.Lock()
+	turns := append([]chatTurn(nil), r.chat...)
+	r.mu.Unlock()
+	if len(turns) > 1 {
+		b.WriteString("\nConversation so far:\n")
+		for _, t := range turns[:len(turns)-1] {
+			fmt.Fprintf(&b, "%s: %s\n", t.who, compact(t.text, 300))
+		}
+	}
+	fmt.Fprintf(&b, "\n%s says: %s", from, text)
+	return b.String()
+}
+
+func (r *Runner) hello() Event {
+	q := r.Quest
+	st := q.State()
+	return Event{
+		"type": "hello", "name": q.Name, "objective": q.Objective,
+		"direction": q.Direction(), "paused": st.Paused, "cycles": st.Cycles,
+		"progress": st.Progress, "activity": st.Activity, "notes": q.Notes(),
+		"recent": q.RecentCycles(r.History),
+	}
+}
+
+func (r *Runner) statusEvent() Event {
+	st := r.Quest.State()
+	return Event{
+		"type": "status", "cycles": st.Cycles, "progress": st.Progress, "failures": st.Failures,
+		"paused": st.Paused, "clients": st.Clients, "activity": st.Activity,
+		"direction": r.Quest.Direction(), "prompt_tokens": st.PromptTokens,
+		"cached_tokens": st.CachedTokens, "generated_tokens": st.GeneratedTokens,
+		"model_seconds": int(st.Seconds),
+	}
+}
+
+// ---- reports and briefs ----------------------------------------------------
 
 // Report is the model's end-of-cycle summary.
 type Report struct {
@@ -89,11 +225,21 @@ func ParseReport(text string) Report {
 }
 
 // Brief is the user message that opens a cycle.
-func (r *Runner) Brief(cycle int) string {
+func (r *Runner) Brief(cycle int, guidance []string) string {
 	q := r.Quest
 	var b strings.Builder
 	fmt.Fprintf(&b, "QUEST (open-ended, never finished): %s\n\n", q.Objective)
 	fmt.Fprintf(&b, "This is cycle %d. There is no final state. Your job in this cycle is to push the quest forward by one concrete, meaningful increment: write or improve code, run it, test an idea, or record a finding in a file.\n\n", cycle)
+	if d := q.Direction(); d != "" {
+		fmt.Fprintf(&b, "Standing direction from the operator (follow it): %s\n\n", d)
+	}
+	if len(guidance) > 0 {
+		b.WriteString("Messages from the operator since the last cycle (take them into account now):\n")
+		for _, g := range guidance {
+			b.WriteString("- " + compact(g, 500) + "\n")
+		}
+		b.WriteString("\n")
+	}
 	notes := q.Notes()
 	if notes == "" {
 		notes = "(none yet: this is the beginning. Start by laying out a plan and a first piece of work in files.)"
@@ -106,43 +252,57 @@ func (r *Runner) Brief(cycle int) string {
 		}
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "Rules: work inside %s. Keep the increment small enough to finish in this cycle (at most %d tool steps). Leave things in a working state.\n", q.Workspace, r.MaxSteps-2)
+	fmt.Fprintf(&b, "Rules: work inside %s. Keep the increment small enough to finish in this cycle (at most %d tool steps). Leave things in a working state.\n", q.Workspace, max(r.MaxSteps-2, 1))
 	b.WriteString("End your final answer with exactly these three lines:\nDONE: <what you did>\nRESULT: <what you observed, the outcome>\nNEXT: <the most promising next step>")
 	return b.String()
 }
 
+// ---- the loop --------------------------------------------------------------
+
 // Run executes cycles until ctx is cancelled, a stop is requested, or
 // MaxCycles is reached. stopAfterCycle, when closed, ends the run after the
-// cycle in progress.
+// cycle in progress. Operators can attach through the control socket.
 func (r *Runner) Run(ctx context.Context, stopAfterCycle <-chan struct{}) error {
 	r.defaults()
 	q := r.Quest
 	q.clearStop()
+	Register(q.Workspace)
 
-	st := q.State()
-	st.PID = os.Getpid()
-	_ = q.saveState(st)
-	defer func() {
-		s := q.State()
-		s.PID = 0
-		_ = q.saveState(s)
-	}()
+	ctlCtx, stopCtl := context.WithCancel(ctx)
+	defer stopCtl()
+	socket := ""
+	if !r.NoControl {
+		if err := r.startControl(ctlCtx); err != nil {
+			fmt.Fprintf(r.Out, "control socket unavailable: %v\n", err)
+		} else {
+			socket = SocketPath(q)
+			defer r.ctl.close()
+		}
+	}
+	r.updateLive(func(s *State) {
+		s.PID, s.Paused, s.Clients, s.Activity, s.Control = os.Getpid(), false, 0, "starting", socket
+	})
+	defer r.updateLive(func(s *State) {
+		s.PID, s.Paused, s.Clients, s.Activity, s.Control = 0, false, 0, "", ""
+	})
 
-	fmt.Fprintf(r.Out, "quest %s: %s\n", q.Name, q.Objective)
-	fmt.Fprintf(r.Out, "journal: %s\n", q.JournalPath())
+	r.logf("quest %s: %s", q.Name, q.Objective)
+	r.logf("journal: %s", q.JournalPath())
+	if socket != "" {
+		r.logf("attach:  opencola quest attach %s", q.Name)
+	}
 
 	for run := 1; ; run++ {
-		if err := ctx.Err(); err != nil {
+		if ctx.Err() != nil {
 			return nil
 		}
-		st = q.State()
-		cycle := st.Cycles + 1
+		cycle := q.State().Cycles + 1
 		if err := r.cycle(ctx, cycle); err != nil {
 			if ctx.Err() != nil {
-				fmt.Fprintf(r.Out, "cycle %d interrupted\n", cycle)
+				r.logf("cycle %d interrupted", cycle)
 				return nil
 			}
-			fmt.Fprintf(r.Out, "cycle %d failed: %v\n", cycle, err)
+			r.logf("cycle %d failed: %v", cycle, err)
 		}
 
 		if r.MaxCycles > 0 && run >= r.MaxCycles {
@@ -150,15 +310,32 @@ func (r *Runner) Run(ctx context.Context, stopAfterCycle <-chan struct{}) error 
 		}
 		if q.stopRequested() {
 			q.clearStop()
-			fmt.Fprintln(r.Out, "stop requested: quest paused")
+			r.logf("stop requested: quest paused")
 			return nil
+		}
+		if r.isPaused() {
+			r.activity("paused: waiting for resume")
+			r.logf("paused; send resume to continue")
+			select {
+			case <-r.resume:
+				r.logf("resumed")
+			case <-stopAfterCycle:
+				return nil
+			case <-ctx.Done():
+				return nil
+			}
+			continue
+		}
+		if r.Pause > 0 {
+			r.activity(fmt.Sprintf("resting %s before cycle %d", r.Pause, cycle+1))
 		}
 		select {
 		case <-stopAfterCycle:
-			fmt.Fprintln(r.Out, "quest paused")
+			r.logf("quest paused")
 			return nil
 		case <-ctx.Done():
 			return nil
+		case <-r.resume: // a resume while resting skips the rest
 		case <-time.After(r.Pause):
 		}
 	}
@@ -166,56 +343,60 @@ func (r *Runner) Run(ctx context.Context, stopAfterCycle <-chan struct{}) error 
 
 type cycleStats struct {
 	calls, prompt, cached, generated int
-	tools                            []string
 }
 
 func (r *Runner) cycle(ctx context.Context, n int) error {
 	q := r.Quest
 	start := time.Now()
-	fmt.Fprintf(r.Out, "\n── cycle %d · %s ──\n", n, start.Format("15:04:05"))
+	r.mu.Lock()
+	r.cycleNow = n
+	r.mu.Unlock()
+	r.updateLive(func(s *State) { s.CycleStarted = start })
+	r.ctl.broadcast(Event{"type": "cycle_start", "cycle": n})
+	r.logf("\n── cycle %d · %s ──", n, start.Format("15:04:05"))
+	r.activity(fmt.Sprintf("cycle %d: thinking", n))
 
+	guidance := r.takeGuidance()
 	before := gitStatus(q.Workspace)
 	ag := r.NewAgent()
 	ag.SetMaxSteps(r.MaxSteps)
 
 	var cs cycleStats
-	text, runErr := ag.RunWithHooks(ctx, r.Brief(n), agent.RunHooks{
+	text, runErr := ag.RunWithHooks(ctx, r.Brief(n, guidance), agent.RunHooks{
 		OnCallEnd: func(step int, resp provider.Response, secs float64) {
 			cs.calls++
 			cs.prompt += resp.Usage.PromptTokens
 			cs.cached += resp.Usage.CachedTokens
 			cs.generated += resp.Usage.CompletionTokens
 			r.Router.Stats.Record(lanes.Task, resp.Usage, secs, nil)
+			r.activity(fmt.Sprintf("cycle %d: step %d done (%.0fs)", n, step, secs))
 		},
 		OnToolCall: func(step int, call provider.ToolCall) {
-			cs.tools = append(cs.tools, call.Name)
-			fmt.Fprintf(r.Out, "  ⚒ %s %s\n", call.Name, compact(call.Arguments, 100))
+			r.logf("  ⚒ %s %s", call.Name, compact(call.Arguments, 100))
+			r.activity(fmt.Sprintf("cycle %d: %s %s", n, call.Name, compact(call.Arguments, 60)))
 		},
 	})
 	elapsed := time.Since(start)
 	changed := changedFiles(before, gitStatus(q.Workspace))
 
-	st := q.State()
-	st.Cycles = n
-	st.LastCycle = time.Now()
-	st.Seconds += elapsed.Seconds()
-	st.ModelCalls += cs.calls
-	st.PromptTokens += cs.prompt
-	st.CachedTokens += cs.cached
-	st.GeneratedTokens += cs.generated
-
+	addCycle := func(s *State) {
+		s.Cycles = n
+		s.LastCycle = time.Now()
+		s.Seconds += elapsed.Seconds()
+		s.ModelCalls += cs.calls
+		s.PromptTokens += cs.prompt
+		s.CachedTokens += cs.cached
+		s.GeneratedTokens += cs.generated
+	}
 	if runErr != nil {
-		st.Failures++
-		_ = q.saveState(st)
+		r.updateLive(func(s *State) { addCycle(s); s.Failures++ })
 		_ = q.appendJournal(fmt.Sprintf("\n## Cycle %d · %s (%s)\n\n**Failed:** %s\n", n, start.Format("2006-01-02 15:04"), elapsed.Round(time.Second), runErr))
 		return runErr
 	}
-
 	rep := ParseReport(text)
-	st.LastDone = rep.Done
 
-	// One-token oracle: was this real progress?
-	progress := "unknown"
+	r.activity(fmt.Sprintf("cycle %d: judging progress", n))
+	progress, madeProgress := "unknown", false
 	if res, err := r.Router.Oracle(ctx, lanes.OracleRequest{
 		Question: "Did this cycle produce concrete progress on the quest (new or improved working code, a measured result, or a real finding), rather than only planning or failing?",
 		Context:  fmt.Sprintf("Quest: %s\n\nCycle report:\nDONE: %s\nRESULT: %s\nFiles changed: %s", q.Objective, rep.Done, rep.Result, listOrNone(changed)),
@@ -224,47 +405,63 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 		if res.Confidence != nil {
 			progress += fmt.Sprintf(" (%.2f)", *res.Confidence)
 		}
-		if res.Answer == "yes" {
-			st.Progress++
-		}
+		madeProgress = res.Answer == "yes"
 	}
 
-	// The model rewrites the quest's memory.
+	r.activity(fmt.Sprintf("cycle %d: updating notes", n))
 	if notes, err := r.Router.Infer(ctx, lanes.InferRequest{
 		System:    "You maintain the memory of an endless software project. Be dense and factual.",
-		Prompt:    r.notesPrompt(rep, changed),
+		Prompt:    r.notesPrompt(rep, changed, guidance),
 		MaxTokens: r.NotesLimit / 3,
 		Thinking:  boolPtr(false),
 	}); err == nil && strings.TrimSpace(notes.Text) != "" {
 		_ = q.saveNotes(truncate(notes.Text, r.NotesLimit))
 	}
 
-	entry := fmt.Sprintf("\n## Cycle %d · %s (%s)\n\n**Done:** %s\n\n**Result:** %s\n\n**Next:** %s\n\nProgress: %s · files: %s · %d model calls · %d prompt tokens (%d cached) · %d generated\n",
-		n, start.Format("2006-01-02 15:04"), elapsed.Round(time.Second),
+	operator := ""
+	if len(guidance) > 0 {
+		operator = "**Operator:** " + strings.Join(guidance, " · ") + "\n\n"
+	}
+	entry := fmt.Sprintf("\n## Cycle %d · %s (%s)\n\n%s**Done:** %s\n\n**Result:** %s\n\n**Next:** %s\n\nProgress: %s · files: %s · %d model calls · %d prompt tokens (%d cached) · %d generated\n",
+		n, start.Format("2006-01-02 15:04"), elapsed.Round(time.Second), operator,
 		orDash(rep.Done), orDash(rep.Result), orDash(rep.Next),
 		progress, listOrNone(changed), cs.calls, cs.prompt, cs.cached, cs.generated)
 	if err := q.appendJournal(entry); err != nil {
 		return err
 	}
-	if err := q.saveState(st); err != nil {
-		return err
-	}
+	r.updateLive(func(s *State) {
+		addCycle(s)
+		s.LastDone = rep.Done
+		if madeProgress {
+			s.Progress++
+		}
+	})
 
 	if r.Commit && len(changed) > 0 {
 		if err := gitCommit(q.Workspace, fmt.Sprintf("quest(%s): cycle %d: %s", q.Name, n, firstLine(rep.Done, 60))); err != nil {
-			fmt.Fprintf(r.Out, "  commit failed: %v\n", err)
+			r.logf("  commit failed: %v", err)
 		}
 	}
 
-	fmt.Fprintf(r.Out, "  done:     %s\n  result:   %s\n  next:     %s\n  progress: %s · %d files changed · %s\n",
+	r.ctl.broadcast(Event{"type": "report", "cycle": n, "done": rep.Done, "result": rep.Result, "next": rep.Next,
+		"progress": progress, "files": changed, "seconds": int(elapsed.Seconds())})
+	r.logf("  done:     %s\n  result:   %s\n  next:     %s\n  progress: %s · %d files changed · %s",
 		compact(rep.Done, 200), compact(rep.Result, 200), compact(rep.Next, 200), progress, len(changed), elapsed.Round(time.Second))
+	r.activity(fmt.Sprintf("cycle %d finished", n))
 	return nil
 }
 
-func (r *Runner) notesPrompt(rep Report, changed []string) string {
-	return fmt.Sprintf("Quest: %s\n\nCurrent notes:\n%s\n\nLatest cycle:\nDONE: %s\nRESULT: %s\nNEXT: %s\nFiles changed: %s\n\n"+
-		"Rewrite the notes in at most %d characters. Keep: current state of the work, key decisions, what works and what does not, open threads, the next ideas. Plain text, no preamble.",
-		r.Quest.Objective, orDash(r.Quest.Notes()), rep.Done, rep.Result, rep.Next, listOrNone(changed), r.NotesLimit)
+func (r *Runner) notesPrompt(rep Report, changed, guidance []string) string {
+	op := ""
+	if d := r.Quest.Direction(); d != "" {
+		op += "Standing direction from the operator: " + d + "\n"
+	}
+	if len(guidance) > 0 {
+		op += "Operator messages this cycle: " + strings.Join(guidance, " · ") + "\n"
+	}
+	return fmt.Sprintf("Quest: %s\n%s\nCurrent notes:\n%s\n\nLatest cycle:\nDONE: %s\nRESULT: %s\nNEXT: %s\nFiles changed: %s\n\n"+
+		"Rewrite the notes in at most %d characters. Keep: current state of the work, key decisions, what works and what does not, open threads, the next ideas, and any operator wishes. Plain text, no preamble.",
+		r.Quest.Objective, op, orDash(r.Quest.Notes()), rep.Done, rep.Result, rep.Next, listOrNone(changed), r.NotesLimit)
 }
 
 // ---- workspace helpers -----------------------------------------------------

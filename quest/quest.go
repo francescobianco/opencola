@@ -42,6 +42,13 @@ type State struct {
 	LastCycle       time.Time `json:"last_cycle,omitempty"`
 	LastDone        string    `json:"last_done,omitempty"`
 	PID             int       `json:"pid,omitempty"`
+
+	// Live fields, meaningful while the quest runs.
+	Paused       bool      `json:"paused,omitempty"`
+	Clients      int       `json:"clients,omitempty"`  // attached operators
+	Activity     string    `json:"activity,omitempty"` // what the quest is doing now
+	CycleStarted time.Time `json:"cycle_started,omitempty"`
+	Control      string    `json:"control,omitempty"` // control socket path
 }
 
 // Running reports whether the process recorded in the state is alive.
@@ -79,6 +86,8 @@ const (
 	notesFile   = "notes.md"
 	journalFile = "journal.md"
 	stopFile    = "STOP"
+	directFile  = "direction.md"
+	chatFile    = "chat.md"
 )
 
 // Create writes a new quest, or fails if one with that name exists.
@@ -105,6 +114,7 @@ func Create(workspace, name, objective string) (*Quest, error) {
 	if err := os.WriteFile(filepath.Join(dir, journalFile), []byte(header), 0o644); err != nil {
 		return nil, err
 	}
+	Register(workspace)
 	return q, nil
 }
 
@@ -149,6 +159,37 @@ func (q *Quest) Notes() string {
 
 func (q *Quest) saveNotes(notes string) error {
 	return os.WriteFile(filepath.Join(q.dir(), notesFile), []byte(strings.TrimSpace(notes)+"\n"), 0o644)
+}
+
+// Direction is the operator's standing direction, followed in every cycle
+// until changed.
+func (q *Quest) Direction() string {
+	data, _ := os.ReadFile(filepath.Join(q.dir(), directFile))
+	return strings.TrimSpace(string(data))
+}
+
+func (q *Quest) saveDirection(text string) error {
+	path := filepath.Join(q.dir(), directFile)
+	if text == "" {
+		err := os.Remove(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	return os.WriteFile(path, []byte(text+"\n"), 0o644)
+}
+
+// ChatPath is the log of conversations with operators.
+func (q *Quest) ChatPath() string { return filepath.Join(q.dir(), chatFile) }
+
+func (q *Quest) appendChat(who, text string) {
+	f, err := os.OpenFile(q.ChatPath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "\n**%s** · %s\n\n%s\n", who, time.Now().Format("2006-01-02 15:04"), text)
 }
 
 // JournalPath is the human-readable log of the quest.

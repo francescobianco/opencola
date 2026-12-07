@@ -20,12 +20,20 @@ const questUsage = `Usage:
   opencola quest <name>                 resume a quest
   opencola quest list                   list the quests of this directory
   opencola quest status <name>          show a quest's progress
-  opencola quest stop <name>            pause a running quest after its current cycle
+  opencola quest stop <name>            stop a running quest after its current cycle
+  opencola quest attach <name>          operator session: watch it live, talk to it, steer it
+  opencola quest say <name> "<text>"    send one message and print the quest's reply
+  opencola quest direct <name> "<text>" set the standing direction ("" clears it)
+  opencola quest pause|resume <name>    pause after the current cycle, or resume
+  opencola panel [--listen host:port]   web panel of the quests on this machine (port 9903)
 
 A quest is open-ended work that is never finished, only pushed forward: each
 cycle starts a fresh session, does one concrete increment, reports it, and
 appends it to .opencola/quests/<name>/journal.md. Watch it with
   tail -f .opencola/quests/<name>/journal.md
+
+Flags (attach, say): --as <name> (who you are, default $USER), --json (raw protocol),
+  --timeout <dur> (say: how long to wait for the reply, default 30m)
 
 Flags (running):
   --cwd <dir>       workspace (default: current directory)
@@ -39,6 +47,9 @@ Ctrl-C pauses after the current cycle; press it again to stop at once.`
 
 type questOptions struct {
 	name, objective string
+	as              string
+	asJSON          bool
+	timeout         time.Duration
 	steps, cycles   int
 	pause           time.Duration
 	commit          bool
@@ -46,7 +57,7 @@ type questOptions struct {
 }
 
 func runQuestCommand(args []string) error {
-	opts := questOptions{detect: true}
+	opts := questOptions{detect: true, as: defaultOperator(), timeout: 30 * time.Minute}
 	var positional []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -95,6 +106,24 @@ func runQuestCommand(args []string) error {
 			opts.pause = d
 		case "--commit":
 			opts.commit = true
+		case "--json":
+			opts.asJSON = true
+		case "--as":
+			v, err := next()
+			if err != nil {
+				return err
+			}
+			opts.as = v
+		case "--timeout":
+			v, err := next()
+			if err != nil {
+				return err
+			}
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				return fmt.Errorf("--timeout: %w", err)
+			}
+			opts.timeout = d
 		case "--no-detect":
 			opts.detect = false
 		default:
@@ -113,9 +142,37 @@ func runQuestCommand(args []string) error {
 		fmt.Println(questUsage)
 		return nil
 	}
+	needName := func() (string, error) {
+		if len(positional) < 2 {
+			return "", fmt.Errorf("quest %s needs a quest name", positional[0])
+		}
+		return positional[1], nil
+	}
+	text := func() string { return strings.Join(positional[min(2, len(positional)):], " ") }
 	switch positional[0] {
 	case "list":
 		return questList(workspace)
+	case "attach":
+		name, err := needName()
+		if err != nil {
+			return err
+		}
+		return questAttach(workspace, name, opts.as, opts.asJSON)
+	case "say", "direct":
+		name, err := needName()
+		if err != nil {
+			return err
+		}
+		if positional[0] == "say" && text() == "" {
+			return fmt.Errorf("quest say needs a message")
+		}
+		return questOneShot(workspace, name, map[string]string{"type": positional[0], "text": text(), "from": opts.as}, opts.timeout)
+	case "pause", "resume":
+		name, err := needName()
+		if err != nil {
+			return err
+		}
+		return questOneShot(workspace, name, map[string]string{"type": positional[0], "from": opts.as}, time.Minute)
 	case "status", "stop":
 		if len(positional) < 2 {
 			return fmt.Errorf("quest %s needs a quest name", positional[0])

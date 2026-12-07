@@ -66,6 +66,7 @@ func gitInit(t *testing.T, dir string) {
 }
 
 func TestQuestRunsCycles(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 	gitInit(t, dir)
 	q, err := Create(dir, "Prolog LLM", "build a prolog based LLM")
@@ -122,6 +123,7 @@ func TestQuestRunsCycles(t *testing.T) {
 }
 
 func TestStopRequestPausesAfterCycle(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 	q, _ := Create(dir, "q", "objective")
 	m := &cycleModel{dir: dir}
@@ -141,6 +143,7 @@ func TestStopRequestPausesAfterCycle(t *testing.T) {
 }
 
 func TestCreateValidation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 	if _, err := Create(dir, "!!!", "x"); err == nil {
 		t.Error("expected invalid name error")

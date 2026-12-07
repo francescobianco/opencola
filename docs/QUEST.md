@@ -77,7 +77,12 @@ opencola quest <name> "<objective>"   start a new quest and run it
 opencola quest <name>                 resume it
 opencola quest list                   quests of this directory
 opencola quest status <name>          progress, statistics, notes
-opencola quest stop <name>            pause after the current cycle
+opencola quest stop <name>            stop after the current cycle
+opencola quest attach <name>          operator terminal: watch, talk, steer (--json for agents)
+opencola quest say <name> "<text>"    one message, prints the reply
+opencola quest direct <name> "<text>" standing direction
+opencola quest pause|resume <name>
+opencola panel [--listen host:port]   web panel, default 127.0.0.1:9903
 
 --cwd <dir>     workspace (default: current directory)
 --steps <n>     model calls per cycle (default 25)
@@ -98,6 +103,64 @@ systemd-run --user --unit=quest-prolog --collect \
   -p WorkingDirectory=$PWD opencola quest prolog-llm
 ```
 
+## Attach: watch, talk, steer
+
+A running quest opens a control socket. Anyone on the machine, human or agent,
+can attach to it:
+
+```bash
+opencola quest attach prolog-llm            # an operator terminal
+```
+
+The terminal shows what the quest does as it happens: tool calls, cycle
+reports, other operators' messages. Every line you type is a message to the
+quest. The model answers between two of its steps, and the message also
+guides the next cycle: it goes into that cycle's brief. Commands:
+
+| Command | Effect |
+|---|---|
+| `<text>` | talk; the quest replies, and the next cycle reads the message |
+| `/direct <text>` | standing direction, in every brief until changed (`/direct` alone clears it) |
+| `/pause`, `/resume` | pause after the current cycle; resume (also skips the rest) |
+| `/status` | progress and statistics |
+| `/stop` | stop after the current cycle |
+| `/quit` | detach; the quest keeps running |
+
+One-shot versions for scripts: `opencola quest say <name> "text"` (prints the
+reply), `quest direct`, `quest pause`, `quest resume`.
+
+**For agents**, `opencola quest attach <name> --json` speaks the raw protocol:
+JSON lines on stdin and stdout. Over ssh, a coding agent can supervise a quest
+on another machine:
+
+```
+→ {"type":"say","text":"what are you working on?","from":"claude"}
+← {"type":"message","from":"claude","text":"what are you working on?"}
+← {"type":"reply","to":"claude","text":"...","seconds":41.2}
+→ {"type":"direct","text":"keep everything in pure ISO Prolog"}
+← {"type":"direction","text":"keep everything in pure ISO Prolog","from":"operator"}
+```
+
+Events from the quest: `hello` (on attach: objective, direction, notes, recent
+cycles), `log`, `activity`, `cycle_start`, `report`, `message`, `reply`,
+`direction`, `paused`, `resumed`, `status`, `error`. They go to every attached
+client, so a human and an agent can watch the same quest together.
+
+Operator messages are kept in `chat.md` and the direction in `direction.md`.
+
+## The panel
+
+```bash
+opencola panel                        # http://127.0.0.1:9903
+opencola panel --listen 0.0.0.0:9903  # reachable from the LAN
+```
+
+A single read-only page lists every quest on the machine: running, paused or
+stopped, what it is doing right now, cycles, progress rate, tokens, the latest
+cycle reports, the notes and a link to the full journal. It refreshes every
+5 seconds. Quests register in `~/.config/opencola/quests.json` when they are
+created or started. The panel only reads: steering happens through `attach`.
+
 ## Tips
 
 - **Give it a workspace of its own.** A quest writes files and runs
@@ -114,8 +177,6 @@ systemd-run --user --unit=quest-prolog --collect \
 
 ## Planned
 
-- Quests driven and observed through [OCP](OCP.md), so a stronger agent can
-  supervise a long-running quest and adjust it.
 - Smarter cycles: an oracle that decides between continuing the current
   thread and switching to another open thread from the notes.
 - Running between the main lane's turns, using idle engine time.

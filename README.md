@@ -136,6 +136,8 @@ watch grow:
 opencola quest prolog-llm "build a version of an LLM based on Prolog"
 tail -f .opencola/quests/prolog-llm/journal.md
 opencola quest status prolog-llm
+opencola quest attach prolog-llm     # talk to it and steer it while it works
+opencola panel                       # web panel on http://127.0.0.1:9903
 ```
 
 Details: [docs/QUEST.md](docs/QUEST.md).

@@ -37,6 +37,9 @@ func Run() error {
 	if len(os.Args) > 1 && os.Args[1] == "quest" {
 		return runQuestCommand(os.Args[2:])
 	}
+	if len(os.Args) > 1 && os.Args[1] == "panel" {
+		return runPanel(os.Args[2:])
+	}
 	opts, err := parseArgs(os.Args[1:])
 	if err != nil {
 		return err
@@ -117,6 +120,7 @@ func printUsage() {
 	fmt.Println("Usage:")
 	fmt.Println("  opencola [flags] [prompt]")
 	fmt.Println("  opencola quest <name> [\"<objective>\"]   endless work, pushed forward cycle by cycle (opencola quest --help)")
+	fmt.Println("  opencola panel [--listen host:port]       web panel of the quests on this machine (default 127.0.0.1:9903)")
 	fmt.Println()
 	fmt.Println("Flags:")
 	fmt.Println("  --cwd <dir>     working directory (default: current dir)")

@@ -74,7 +74,8 @@ capable coding agent while the rest is built.
       cycles; `DONE` / `RESULT` / `NEXT` reports; progress oracle; notes
       rewritten by the model; journal, statistics, optional commit per cycle.
       See [QUEST.md](QUEST.md).
-- [ ] Quests over OCP, supervised by a stronger agent.
+- [x] Attach: control socket per quest; operator terminal and JSON mode for
+      agents; chat, standing direction, pause/resume; `opencola panel` on 9903.
 - [ ] Thread selection: an oracle chooses between continuing and switching
       to another open thread from the notes.
 
