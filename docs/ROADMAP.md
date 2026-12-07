@@ -101,7 +101,11 @@ Design: [ORACLE.md](ORACLE.md).
 - [ ] Benchmark: time to task completion at 5 tok/s, single lane compared
       with oracle and parallel lanes.
 
-## Phase 4: Filesystem-native tools
+## Phase 4: Filesystem-native tools (next: highest measured impact)
+
+Measured on the reference engine: a whole-file read of about 8.5K tokens costs
+81 s of prefill. Targeted reads are the biggest available win; see
+[TUNING.md](TUNING.md).
 
 - [ ] File-state tracking (mtime + hash): resend only diffs of files the model
       has already seen.

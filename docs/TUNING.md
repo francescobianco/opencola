@@ -7,6 +7,53 @@ given machine, model and engine configuration.
 
 ---
 
+## 2026-12-07: H2 confirmed with OpenCola's own flow
+
+**Setup.** Reference engine, `-np 1`, `--cache-ram 2048`. Script
+`tests/tools/ocp_h2.py`, 2 rounds, conditions alternated, thinking off,
+temperature 0. Turn 1 reads `cmd/cli.go` with `read_file` (about 8.5K
+tokens); condition B sends a 79-token oracle before turn 2.
+
+| Condition | Round | Turn 2 prompt | Cached | Re-processed | Model call (s) | First token (s) |
+|---|---|---|---|---|---|---|
+| A: no oracle | 1 | 9449 | 9419 | 30 | 4.11 | – |
+| B: oracle between | 1 | 9449 | 9445 | **4** | 3.12 | – |
+| A: no oracle | 2 | 9449 | 9419 | 30 | 4.16 | – |
+| B: oracle between | 2 | 9449 | 9445 | **4** | 2.99 | 0.83 |
+
+The oracle itself reused 75 of its 79 prompt tokens in round 2: its prompt was
+still in the host-RAM cache from round 1.
+
+### Conclusions
+
+- **H2 is refuted: with one slot, an oracle between task turns costs the task
+  nothing.** llama.cpp's host-RAM prompt cache restores the conversation. Turn
+  2 re-processed 4 tokens instead of 9449. The small difference between A
+  (30) and B (4) is about how the last assistant turn is cached, and is
+  negligible at this scale.
+- **Short lanes can run between task steps on a single slot.** Together with
+  H1, this is the scheduling rule for now: one slot, the main lane generates
+  alone, and oracles go in the gaps.
+
+### The finding that matters most
+
+**Reading a whole file is the expensive part.** In turn 1, the call after
+`read_file` had to prefill 8527 new tokens. At 106 tok/s that took **81 s**,
+while the 11 generated tokens took half a second. On this machine, a tool
+result of a few thousand tokens costs more than a minute.
+
+This moves phase 4 (filesystem-native tools) up in priority:
+
+- **H7: targeted reads cut turn time by an order of magnitude.** Compare
+  `read_file` of a whole file with a symbol or line-range read (for example
+  `parseArgs` only, about 40 lines) on the same question. Expect about 1K
+  tokens instead of 8.5K, so about 10 s of prefill instead of 81 s.
+- **H8: tool outputs need a token budget.** Cap and summarize tool results,
+  for example the first N lines with a pointer to the rest, and measure answer
+  quality against the saved prefill.
+
+---
+
 ## 2026-12-07: H2, first evidence (measured by the yoga-ai session)
 
 **Setup.** Same engine, `-np 1`, `--cache-ram 2048`, `/v1/chat/completions`
