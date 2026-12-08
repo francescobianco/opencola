@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func run(t *testing.T, tool Tool, args map[string]any) string {
@@ -221,5 +222,31 @@ func TestExecRunsInDir(t *testing.T) {
 	out := run(t, ExecTool{Dir: dir}, map[string]any{"command": "pwd"})
 	if real, _ := filepath.EvalSymlinks(dir); strings.TrimSpace(out) != dir && strings.TrimSpace(out) != real {
 		t.Fatalf("pwd %q, want %q", out, dir)
+	}
+}
+
+func TestExecTimeoutKillsTheWholeGroup(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "still-running")
+	start := time.Now()
+	// A child of sh that loops and keeps the output open, like swipl did.
+	out, err := ExecTool{Timeout: 500 * time.Millisecond}.Execute(context.Background(),
+		`{"command":"echo begin; (while true; do sleep 0.1; done; ) ; echo never"}`)
+	if err == nil || !strings.Contains(out, "stopped after 500ms") || !strings.Contains(out, "begin") {
+		t.Fatalf("out %q err %v", out, err)
+	}
+	if time.Since(start) > 4*time.Second {
+		t.Fatalf("took %s", time.Since(start))
+	}
+	// The model can ask for more time, within the cap.
+	out, err = ExecTool{Timeout: 200 * time.Millisecond}.Execute(context.Background(),
+		`{"command":"sleep 0.5; echo done > `+marker+`; echo ok","timeout_s":2}`)
+	if err != nil || !strings.Contains(out, "ok") {
+		t.Fatalf("timeout_s ignored: %q %v", out, err)
+	}
+	// Nothing waits on stdin.
+	out, err = ExecTool{Timeout: 2 * time.Second}.Execute(context.Background(), `{"command":"cat; echo eof"}`)
+	if err != nil || !strings.Contains(out, "eof") {
+		t.Fatalf("stdin not closed: %q %v", out, err)
 	}
 }

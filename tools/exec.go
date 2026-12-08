@@ -6,19 +6,29 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 type ExecTool struct {
-	MaxBytes int    // 0: DefaultExecMaxBytes
-	Dir      string // working directory; "" for the current one
+	MaxBytes int           // 0: DefaultExecMaxBytes
+	Dir      string        // working directory; "" for the current one
+	Timeout  time.Duration // 0: DefaultExecTimeout
 }
+
+// DefaultExecTimeout bounds a command. Without a bound a command that loops
+// (a buggy program under test, an interactive prompt) stops the agent for
+// good: a quest once waited 23 hours on one.
+const DefaultExecTimeout = 2 * time.Minute
+
+// MaxExecTimeout is the most the model may ask for with timeout_s.
+const MaxExecTimeout = 10 * time.Minute
 
 func (e ExecTool) Name() string {
 	return "exec"
 }
 
 func (e ExecTool) Description() string {
-	return "Run a shell command. Long output is clipped to its start and end, so prefer focused commands (grep, head, wc) to dumping large output."
+	return "Run a shell command (no input; stopped after 120 s unless timeout_s says otherwise). Long output is clipped to its start and end, so prefer focused commands (grep, head, wc) to dumping large output."
 }
 
 func (e ExecTool) Parameters() map[string]any {
@@ -29,13 +39,18 @@ func (e ExecTool) Parameters() map[string]any {
 				"type":        "string",
 				"description": "Shell command to execute",
 			},
+			"timeout_s": map[string]any{
+				"type":        "integer",
+				"description": "Seconds before the command is stopped (default 120, at most 600)",
+			},
 		},
 		"required": []string{"command"},
 	}
 }
 
 type execArgs struct {
-	Command string `json:"command"`
+	Command  string `json:"command"`
+	TimeoutS int    `json:"timeout_s"`
 }
 
 func (e ExecTool) Execute(ctx context.Context, args string) (string, error) {
@@ -44,10 +59,31 @@ func (e ExecTool) Execute(ctx context.Context, args string) (string, error) {
 		return "", err
 	}
 
-	cmd := exec.CommandContext(ctx, "sh", "-c", parsed.Command)
+	timeout := e.Timeout
+	if timeout <= 0 {
+		timeout = DefaultExecTimeout
+	}
+	if parsed.TimeoutS > 0 {
+		timeout = min(time.Duration(parsed.TimeoutS)*time.Second, MaxExecTimeout)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(runCtx, "sh", "-c", parsed.Command)
 	cmd.Dir = e.Dir
+	// Stdin stays nil: the null device, so nothing waits for input. The
+	// command runs in its own process group, and the whole group is killed
+	// at the deadline: killing sh alone would leave its children running and
+	// holding the output open.
+	ownProcessGroup(cmd)
+	cmd.WaitDelay = 2 * time.Second
 	output, err := cmd.CombinedOutput()
-	return clipOutput(string(output), e.MaxBytes), err
+	out := clipOutput(string(output), e.MaxBytes)
+	if runCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+		out += fmt.Sprintf("\n[OpenCola: the command was stopped after %s without finishing. If it should be quick, it probably loops or waits for input: fix that rather than retrying. For a slow command, pass a larger timeout_s (at most %d).]", timeout, int(MaxExecTimeout.Seconds()))
+		return out, fmt.Errorf("timed out after %s", timeout)
+	}
+	return out, err
 }
 
 // DefaultExecMaxBytes bounds a command's output in the context (about 1700
