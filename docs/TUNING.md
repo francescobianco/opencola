@@ -7,6 +7,32 @@ given machine, model and engine configuration.
 
 ---
 
+## 2026-12-09: audit of cycles 7 and 8 (phase 4, H10-H12, `--cache-ram 2048`)
+
+Both cycles judged as progress (0.78, 0.95), 14m49s and 11m43s. 25 task
+calls: prefill 522 s, **decode 1119 s**, 90% of prompt tokens cached.
+
+- **H11, mixed.** The notes now come from the final answer and the separate
+  notes call (102 s in cycle 5) is gone. But the final answer grew: 2016
+  generated tokens and 306 s in cycle 7, 812 tokens and 124 s in cycle 8.
+  Writing the notes inside the answer costs as much decode as the call it
+  replaced, or more. Next: cap the final answer (a token limit on the last
+  step), or ask for the notes as a short diff of the old ones.
+- **H10, works from the third cycle.** Step 1 had 0 cached tokens in cycles
+  7 and 8 (about 105 s of prefill each), then 1874 of 2723 in cycle 9
+  (35 s). The prefix is now stable; why cycle 8 missed the cache (the
+  oracle in between, or the restore from `--cache-ram`) is to be checked.
+- **H12, partial.** Most commands of cycle 8 still start with `cd
+  /Users/.../prolog-llm &&`, despite the rule in the system prompt. A
+  model this small follows the habit over the rule: OpenCola could strip a
+  leading `cd <workspace> &&` itself, or say it in the exec tool's
+  description, which sits next to every call.
+- **Phase 4.** Edits go through `edit_file` (4 calls, 134 tokens of result
+  each) instead of rewriting files. `src/lm.pl` (124 lines, under the
+  outline threshold) is still read whole once per cycle, about 50 s.
+- **Diagnostics** (timeouts, loops, syntax checks, repeats) fired 4 times;
+  no command hung.
+
 ## 2026-12-09: the night the quest waited 23 hours on one command
 
 **What happened.** Cycle 6 started at 00:57. At 01:04 the model ran
