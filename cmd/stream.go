@@ -59,6 +59,9 @@ func (t *TUI) connect(p *config.ProviderConfig) {
 		}
 	}
 	t.ag.SetProvider(prov)
+	if local {
+		t.resolveModel(prov)
+	}
 	if t.persist != nil && local {
 		t.persist.prepare(prov, t.baseURL)
 	}
@@ -136,22 +139,63 @@ func (t *TUI) connectLocal(p *config.ProviderConfig) {
 	t.renderStatusBar()
 }
 
+// resolveModel asks a local engine which models it serves, in the
+// background, and switches to the first one when the configured name is not
+// among them (a default such as gpt-4o pointed at llama.cpp). The first run
+// waits for it, briefly.
+func (t *TUI) resolveModel(prov provider.Provider) {
+	ready := make(chan struct{})
+	t.modelReady = ready
+	go func() {
+		defer close(ready)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		models, err := prov.ListModels(ctx)
+		cancel()
+		if err != nil || len(models) == 0 {
+			return
+		}
+		for _, m := range models {
+			if m.ID == prov.ModelName() {
+				return
+			}
+		}
+		prov.SetModel(models[0].ID)
+		t.renderStatusBar()
+	}()
+}
+
+func (t *TUI) waitForModel() {
+	if t.modelReady == nil {
+		return
+	}
+	select {
+	case <-t.modelReady:
+	case <-time.After(3 * time.Second):
+	}
+}
+
 func (t *TUI) beginRun() {
-	t.streamed, t.midLine, t.streamKind = false, false, 0
+	t.streamed, t.streamKind, t.flow = false, 0, nil
 	t.runCalls, t.runTokens = 0, 0
 }
 
-// streamWrite prints model output as it arrives. kind is 1 for reasoning,
-// shown dimmed, and 2 for the answer.
+// styled wraps text in the style of a kind of output: reasoning is dimmed.
+func styled(kind int, text string) string {
+	if kind == 1 && text != "" {
+		return "\033[2m" + text + "\033[0m"
+	}
+	return text
+}
+
+// streamWrite prints model output as it arrives, laid out between words in
+// the terminal's width. kind is 1 for reasoning, shown dimmed, and 2 for the
+// answer; a change of kind starts a new line.
 func (t *TUI) streamWrite(delta string, kind int) {
 	terminalMu.Lock()
 	defer terminalMu.Unlock()
 
 	if kind != t.streamKind {
-		if t.midLine {
-			fmt.Print("\r\n")
-			t.midLine = false
-		}
+		t.closeBlockLocked()
 		t.streamKind = kind
 		t.streamFresh = true
 	}
@@ -162,30 +206,45 @@ func (t *TUI) streamWrite(delta string, kind int) {
 		}
 		t.streamFresh = false
 	}
-
-	if !t.midLine {
+	if t.flow == nil {
 		fmt.Printf("\033[%d;1H\033[2K", t.contentBottomRow())
+		t.flow = newFlow(getTerminalWidth(), 0)
 	}
-	text := strings.ReplaceAll(delta, "\n", "\r\n")
-	if kind == 1 {
-		fmt.Print("\033[2m" + text + "\033[0m")
-	} else {
-		fmt.Print(text)
-	}
+	fmt.Print(styled(kind, t.flow.Write(delta)))
 	t.streamed = true
-	t.midLine = !strings.HasSuffix(delta, "\n")
 }
 
-// endStreamLine finishes a partly written output line, so that whatever comes
-// next starts on a line of its own.
+// closeBlockLocked writes what the current block holds back and ends its
+// line, so that whatever comes next starts on a line of its own.
+func (t *TUI) closeBlockLocked() {
+	if t.flow == nil {
+		return
+	}
+	fmt.Print(styled(t.streamKind, t.flow.Flush()))
+	if t.flow.midLine() {
+		fmt.Print("\033[0m\r\n")
+	}
+	t.flow = nil
+}
+
+// endStreamLine ends the streamed block in progress.
 func (t *TUI) endStreamLine() {
 	terminalMu.Lock()
 	defer terminalMu.Unlock()
-	if t.midLine {
-		fmt.Print("\033[0m\r\n")
-		t.midLine = false
-	}
+	t.closeBlockLocked()
 	t.streamKind = 0
+}
+
+// printBlock prints a whole text (an answer that was not streamed, command
+// output) laid out like streamed text.
+func (t *TUI) printBlock(text string) {
+	t.endStreamLine()
+	terminalMu.Lock()
+	defer terminalMu.Unlock()
+	fmt.Printf("\033[%d;1H\033[2K", t.contentBottomRow())
+	f := newFlow(getTerminalWidth(), 0)
+	out := f.Write(strings.TrimRight(text, "\n")) + f.Flush()
+	fmt.Print(out + "\r\n")
 }
 
 func (t *TUI) recordUsage(u provider.Usage) {

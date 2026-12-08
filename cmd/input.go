@@ -52,7 +52,12 @@ type InputReader struct {
 	modelMenuOffset   int
 	modelMenuMaxRows  int
 	abortOnCtrlO      bool
+	initial           string // typed ahead during a run: the next line starts with it
 }
+
+// Prefill makes the next line start with text (keys typed while the model
+// was answering).
+func (r *InputReader) Prefill(text string) { r.initial = text }
 
 func NewInputReader() *InputReader {
 	return &InputReader{
@@ -135,7 +140,7 @@ func (r *InputReader) ReadLine() (string, error) {
 	defer fmt.Print("\x1b[<1u")
 
 	r.abortOnCtrlO = false
-	line, err := r.ReadLineWith(bufio.NewReader(os.Stdin))
+	line, err := r.ReadLineWith(keys())
 	if err == nil {
 		fmt.Print("\r\n")
 	}
@@ -149,9 +154,10 @@ func (r *InputReader) ReadLine() (string, error) {
 // trailing newline: the caller owns raw mode, terminal restore, and any
 // newline it wants to echo. When the caller sets abortOnCtrlO, pressing
 // Ctrl-o returns errPromptAbort instead of a line.
-func (r *InputReader) ReadLineWith(reader *bufio.Reader) (string, error) {
-	r.buffer = make([]rune, 0)
-	r.cursorPos = 0
+func (r *InputReader) ReadLineWith(reader runeReader) (string, error) {
+	r.buffer = []rune(r.initial)
+	r.initial = ""
+	r.cursorPos = len(r.buffer)
 	r.historyIndex = len(r.history)
 	r.modelMenuActive = false
 	r.modelMenuOffset = 0
@@ -209,7 +215,14 @@ func (r *InputReader) ReadLineWith(reader *bufio.Reader) (string, error) {
 			r.autocomplete()
 
 		case 27:
-			b2, _, _ := reader.ReadRune()
+			b2, ok := nextAfterEscape(reader)
+			if !ok { // a lone Esc closes the model menu
+				if r.modelMenuActive {
+					r.modelMenuActive = false
+					r.renderLine()
+				}
+				break
+			}
 			if b2 == '[' {
 				b3, _, _ := reader.ReadRune()
 				switch b3 {

@@ -1,12 +1,12 @@
 package cmd
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/francescobianco/opencola/agent"
@@ -224,7 +224,11 @@ type TUI struct {
 	ctxSize     int            // engine context window, 0 if unknown
 	usage       provider.Usage // last model call
 	streamed    bool           // the current run has printed model output
-	midLine     bool           // the cursor is in the middle of streamed output
+	flow        *flow          // layout of the streamed block in progress, nil between blocks
+	modelReady  chan struct{}  // closed when the engine's model list has been read
+	reading     atomic.Bool    // the prompt is waiting for a line
+	queued      string         // message entered during the run, sent after it (under spinnerMu)
+	stoppable   bool           // a run is in progress: Esc stops it (under spinnerMu)
 	streamKind  int            // 0 none, 1 reasoning, 2 content
 	streamFresh bool           // drop leading newlines of the next output block
 	persist     *persister     // conversation and engine cache of this project
@@ -330,6 +334,8 @@ func runAgentMode(initialPrompt string, detect, resume bool) error {
 	}
 	tui.startSpinner()
 	defer tui.stopSpinner()
+	keys() // the only reader of the terminal, from now on
+	go tui.watchResize()
 
 	pending := strings.TrimSpace(initialPrompt)
 	for {
@@ -341,7 +347,9 @@ func runAgentMode(initialPrompt string, detect, resume bool) error {
 			fmt.Println(line)
 		} else {
 			var err error
+			tui.reading.Store(true)
 			line, err = tui.input.ReadLine()
+			tui.reading.Store(false)
 			if err != nil {
 				tui.printGoodbye()
 				break
@@ -385,26 +393,44 @@ func runAgentMode(initialPrompt string, detect, resume bool) error {
 			tui.ag.SetSystemPrompt(systemPrompt())
 		}
 		rec := tui.transcriptWriter()
-		output, err := tui.ag.RunWithHooks(tui.ctx, line, rec.Hooks(line, agent.RunHooks{
+		tui.waitForModel()
+		runCtx, cancelRun := context.WithCancel(tui.ctx)
+		stopWatch := tui.watchKeys(cancelRun)
+		output, err := tui.ag.RunWithHooks(runCtx, line, rec.Hooks(line, agent.RunHooks{
 			OnLog:       tui.renderEventLog,
 			OnContent:   func(d string) { tui.streamWrite(d, 2) },
 			OnReasoning: func(d string) { tui.streamWrite(d, 1) },
 			OnUsage:     tui.recordUsage,
 		}))
-		rec.Event("run_end", map[string]any{"secs": time.Since(started).Seconds(), "error": errText(err), "answer": transcript.Clip(output)})
+		interrupted := runCtx.Err() != nil
+		cancelRun()
+		typed, queued := stopWatch()
+		rec.Event("run_end", map[string]any{"secs": time.Since(started).Seconds(), "error": errText(err), "answer": transcript.Clip(output), "interrupted": interrupted})
 		tui.disableSpinner()
 		tui.endStreamLine()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		if queued {
+			pending = typed
+		} else {
+			tui.input.Prefill(typed)
+		}
+		switch {
+		case interrupted:
+			tui.renderEventLog(fmt.Sprintf("interrupted after %.1fs", time.Since(started).Seconds()))
+			fmt.Print("\r\n")
+			tui.renderStatusBar()
+			continue
+		case err != nil:
+			tui.renderEventLog("\033[31merror:\033[0m " + err.Error())
+			fmt.Print("\r\n")
 			tui.renderStatusBar()
 			continue
 		}
 
 		if !tui.streamed && output != "" {
-			fmt.Println(output)
+			tui.printBlock(output)
 		}
 		tui.renderEventLog(tui.usageSummary(time.Since(started)))
-		fmt.Println()
+		fmt.Print("\r\n")
 		tui.renderStatusBar()
 		tui.saveSession(false)
 	}
@@ -455,23 +481,22 @@ func (t *TUI) renderInitialLayout(showBanner bool) {
 	t.reserveStatusLine()
 
 	if showBanner {
-		freeLines := height - 7
-		if freeLines < 0 {
-			freeLines = 0
+		hint := "type /help for a list of commands"
+		if !t.ag.IsConnected() {
+			hint = "no model endpoint: set OPENAI_BASE_URL in ~/.opencolarc, /help for commands"
 		}
-
-		for i := 0; i < freeLines; i++ {
-			fmt.Println()
+		var banner []string
+		for _, text := range []string{"OpenCola the coding agent for models on your machine", author, hint} {
+			banner = append(banner, wrapWords(text, width, 0)...)
 		}
-
-		fmt.Printf("\033[1;97mOpenCola\033[0m the coding agent for models on your machine\n")
-		fmt.Println(author)
-		if t.ag.IsConnected() {
-			fmt.Println("type /help for a list of commands")
-		} else {
-			fmt.Println("no model endpoint: set OPENAI_BASE_URL in ~/.opencolarc, /help for commands")
+		banner[0] = strings.Replace(banner[0], "OpenCola", "\033[1;97mOpenCola\033[0m", 1)
+		// The banner ends one blank line above the prompt.
+		for i := len(banner) + 2; i < t.initialPromptRow(); i++ {
+			fmt.Print("\r\n")
 		}
-		fmt.Println()
+		for _, l := range banner {
+			fmt.Print(l + "\r\n")
+		}
 	}
 
 	t.input.SetPromptRow(t.initialPromptRow())
@@ -525,6 +550,7 @@ func (t *TUI) renderStatusBar() {
 	if spinning {
 		frame = string(spinnerBuffer[:3])
 	}
+	queued, stoppable := t.queued, t.stoppable
 	t.spinnerMu.Unlock()
 
 	status := "Disconnected"
@@ -540,26 +566,28 @@ func (t *TUI) renderStatusBar() {
 	width := getTerminalWidth()
 	height := getTerminalHeight()
 
+	// The spinner sits right after the logo, so a narrow terminal truncates
+	// the details, never the sign that the model is working.
 	logo := fmt.Sprintf(" OpenCola v%s ", version)
-	rest := fmt.Sprintf(" Provider: %s  Model: %s  Status: %s ", provName, modelName, status)
+	rest := ""
+	if spinning {
+		rest += " " + frame + " "
+		if stoppable {
+			rest += "esc to stop "
+		}
+		if queued != "" {
+			rest += " queued: " + truncateWidth(queued, 24) + " "
+		}
+	}
+	rest += fmt.Sprintf(" Provider: %s  Model: %s  Status: %s ", provName, modelName, status)
 	if t.ag.IsConnected() {
 		rest += t.engineStats()
 	}
-	if spinning {
-		rest += frame
-	}
-
-	bar := logo + rest
-	if len(bar) > width {
-		bar = bar[:width]
-	}
-
-	padding := strings.Repeat(" ", width-len(bar))
-	bar += padding
-
-	logoLen := len(logo)
-	if logoLen > len(bar) {
-		logoLen = len(bar)
+	logo = truncateWidth(logo, width)
+	rest = truncateWidth(rest, width-displayWidth(logo))
+	pad := width - displayWidth(logo) - displayWidth(rest)
+	if pad > 0 {
+		rest += strings.Repeat(" ", pad)
 	}
 
 	terminalMu.Lock()
@@ -571,19 +599,22 @@ func (t *TUI) renderStatusBar() {
 	fmt.Printf("\033[%d;1H", height)
 	fmt.Print("\033[2K")
 
-	fmt.Printf("\033[1;97m\033[48;2;0;70;180m%s\033[0m", bar[:logoLen])
-	fmt.Printf("\033[48;2;45;55;65m\033[38;2;190;200;210m%s\033[0m", bar[logoLen:])
+	fmt.Printf("\033[1;97m\033[48;2;0;70;180m%s\033[0m", logo)
+	fmt.Printf("\033[48;2;45;55;65m\033[38;2;190;200;210m%s\033[0m", rest)
 	t.reserveStatusLine()
 	fmt.Print("\033[u")
 	fmt.Print("\033[?25h")
 }
 
+// renderEventLog prints a timestamped line; long ones continue under the
+// text, indented past the time.
 func (t *TUI) renderEventLog(message string) {
 	t.endStreamLine()
-	ts := time.Now().Format("15:04:05")
+	ts := "[" + time.Now().Format("15:04:05") + "] "
 	terminalMu.Lock()
 	fmt.Printf("\033[%d;1H\033[2K", t.contentBottomRow())
-	fmt.Printf("[%s] %s\r\n", ts, message)
+	f := newFlow(getTerminalWidth(), len(ts))
+	fmt.Print(f.Write(ts+message) + f.Flush() + "\r\n")
 	terminalMu.Unlock()
 	t.renderStatusBar()
 }
@@ -595,15 +626,19 @@ func (t *TUI) handleCommand(input string) bool {
 	switch cmd {
 	case "/help":
 		fmt.Println("Available commands:")
-		fmt.Println("  /connect <provider>        Connect to a provider: " + strings.Join(providerSlugs(), ", "))
-		fmt.Println("  /connect local <url>       Connect to an engine on this machine (http or unix:// socket)")
-		fmt.Println("  /model <slug>              Select a model")
-		fmt.Println("  /models                    Open model selector")
-		fmt.Println("  /reset                     Reset conversation")
-		fmt.Println("  /clear                     Clear the screen")
-		fmt.Println("  /status                    Show current status")
-		fmt.Println("  /exit, /quit, :q           Exit the program")
-		fmt.Println("  quit, exit                 Exit the program (no slash)")
+		printTable([][2]string{
+			{"/connect <provider>", "Connect to a provider: " + strings.Join(providerSlugs(), ", ")},
+			{"/connect local <url>", "Connect to an engine on this machine (http or unix:// socket)"},
+			{"/model <slug>", "Select a model"},
+			{"/models", "Open model selector"},
+			{"/reset", "Reset conversation"},
+			{"/clear", "Clear the screen"},
+			{"/status", "Show current status"},
+			{"/exit, /quit, :q", "Exit the program"},
+			{"quit, exit", "Exit the program (no slash)"},
+			{"Esc, Ctrl-C", "While the model answers: stop it"},
+			{"Enter", "While the model answers: send what you typed after it"},
+		})
 
 	case "/connect":
 		if len(parts) < 2 {
@@ -807,7 +842,7 @@ func readAPIKey(providerName string) (string, error) {
 	defer term.Restore(fd, state)
 
 	var input strings.Builder
-	reader := bufio.NewReader(os.Stdin)
+	reader := keys()
 
 	for {
 		ch, _, err := reader.ReadRune()
@@ -922,7 +957,7 @@ func showModelMenu(models []provider.ModelInfo) string {
 	state, _ := term.MakeRaw(fd)
 	defer term.Restore(fd, state)
 
-	reader := bufio.NewReader(os.Stdin)
+	reader := keys()
 
 	renderMenu := func() {
 		fmt.Println()

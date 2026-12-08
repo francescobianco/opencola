@@ -140,10 +140,10 @@ STATUS_LINE_AFTER=$(last_line_clean)
 assert_contains "Spinner activated statusbar still has logo" \
     "OpenCola v2.0.0" "$STATUS_LINE_AFTER"
 
-# The frame should be visible only after the Status value and should advance.
+# The frame sits right after the logo, so a narrow terminal never cuts it.
 echo -n "  TEST  Spinner frame advanced ... "
 case "$STATUS_LINE_AFTER" in
-    *"Status: Disconnected "*)
+    *"v2.0.0  "[.\|][.\|][.\|]"  "*"Status: Disconnected"*)
         echo "PASS  (line: '$STATUS_LINE_AFTER')"
         PASS=$((PASS + 1))
         ;;
