@@ -44,15 +44,32 @@ func systemPrompt() string {
 // so that a new file only breaks the cache at the end of the prefix. Quests
 // rebuild it every cycle.
 func systemPromptFor(cwd string, env envCard) string {
-	text := "You are OpenCola, a coding agent running on the user's own machine, next to the model that powers you.\n" +
-		"Working directory: " + cwd + "\n" +
-		"Use the tools to inspect and change files and to run shell commands. " +
-		"Read only what you need, prefer small targeted changes, and keep answers short and concrete." +
-		"\n\n" + env.Text()
+	text := systemPromptBase(cwd, env)
 	if summary := projectSummary(cwd, summaryMaxFiles, summaryMaxBytes); summary != "" {
 		text += "\n\n" + summary
 	}
 	return text
+}
+
+// systemPromptBase is the identity, the working rules and the environment
+// card: the stable start of every system prompt.
+func systemPromptBase(cwd string, env envCard) string {
+	return "You are OpenCola, a coding agent running on the user's own machine, next to the model that powers you.\n" +
+		"Working directory: " + cwd + "\n" +
+		"Use the tools to inspect and change files and to run shell commands. " +
+		"Read only what you need, prefer small targeted changes, and keep answers short and concrete. " +
+		// H12: every generated token is slow on a local model.
+		"Shell commands already run in the working directory: never start them with cd to it. " +
+		"Keep tests in files (for example under tests/) and run them, instead of retyping test programs inside commands. " +
+		"Change existing files with edit_file rather than rewriting them." +
+		"\n\n" + env.Text()
+}
+
+// questSystemPrompt is a quest's system prompt: the stable base and the
+// quest's stable context, without the file list (it goes into each cycle's
+// brief), so the whole prefix can stay cached from cycle to cycle (H10).
+func questSystemPrompt(workspace string, env envCard, questContext string) string {
+	return systemPromptBase(workspace, env) + "\n\n" + questContext
 }
 
 // projectSummary lists the project's files: tracked files in a git

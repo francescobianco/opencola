@@ -15,6 +15,7 @@ import (
 	"github.com/francescobianco/opencola/llmq"
 	"github.com/francescobianco/opencola/provider"
 	"github.com/francescobianco/opencola/quest"
+	"github.com/francescobianco/opencola/tools"
 	"github.com/francescobianco/opencola/transcript"
 )
 
@@ -294,8 +295,12 @@ func runQuest(workspace string, opts questOptions) error {
 	// Each cycle re-checks the machine (installed tools, project files)
 	// without the model; the card is logged whenever it changes.
 	lastEnv := ""
-	runner := &quest.Runner{
+	var runner *quest.Runner
+	runner = &quest.Runner{
 		Quest: q,
+		FileList: func() string {
+			return projectSummary(workspace, summaryMaxFiles, summaryMaxBytes)
+		},
 		NewAgent: func() *agent.Agent {
 			card := probeEnvironment()
 			env := card.Text()
@@ -303,8 +308,8 @@ func runQuest(workspace string, opts questOptions) error {
 				rec.Event("environment", map[string]any{"text": env})
 				lastEnv = env
 			}
-			ag := agent.New(main, defaultTools())
-			ag.SetSystemPrompt(systemPromptFor(workspace, card))
+			ag := agent.New(main, tools.DefaultIn(workspace))
+			ag.SetSystemPrompt(questSystemPrompt(workspace, card, runner.SystemContext()))
 			return ag
 		},
 		Router:     lanes.NewRouter(main),

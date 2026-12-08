@@ -21,6 +21,8 @@ type cycleModel struct {
 	dir    string
 	cycle  int
 	briefs []string
+	notes  string // when set, the final answer carries a NOTES section
+	infers int    // free-text completions (the separate notes call)
 }
 
 func (m *cycleModel) Name() string      { return "fake" }
@@ -41,8 +43,12 @@ func (m *cycleModel) Chat(_ context.Context, msgs []provider.Message, _ []provid
 		return provider.Response{ToolCalls: []provider.ToolCall{{ID: "c1", Name: "write_file", Arguments: string(args)}},
 			Usage: provider.Usage{PromptTokens: 100, CompletionTokens: 10}}, nil
 	}
+	content := "I added a fact base.\nDONE: added kb facts\nRESULT: the file loads\nNEXT: add rules"
+	if m.notes != "" {
+		content += "\nNOTES:\n" + m.notes
+	}
 	return provider.Response{
-		Content: "I added a fact base.\nDONE: added kb facts\nRESULT: the file loads\nNEXT: add rules",
+		Content: content,
 		Usage:   provider.Usage{PromptTokens: 150, CachedTokens: 100, CompletionTokens: 20},
 	}, nil
 }
@@ -50,6 +56,7 @@ func (m *cycleModel) Complete(_ context.Context, req provider.CompletionRequest)
 	if req.Grammar != "" {
 		return provider.CompletionResult{Text: "A"}, nil
 	}
+	m.infers++
 	return provider.CompletionResult{Text: "State: fact base exists. Next: rules."}, nil
 }
 
@@ -203,8 +210,13 @@ func TestMissionBranchQuestFileAndPush(t *testing.T) {
 	if branch, _ := git(dir, "rev-parse", "--abbrev-ref", "HEAD"); branch != "quest/pl" {
 		t.Fatalf("on branch %q", branch)
 	}
-	if !strings.Contains(m.briefs[0], "Grow a language model out of Prolog facts") || !strings.Contains(m.briefs[0], "mission branch quest/pl") {
-		t.Fatalf("brief:\n%s", m.briefs[0])
+	// The mission and the branch are in the stable context (system prompt),
+	// not in the brief that changes every cycle.
+	if ctx := r.SystemContext(); !strings.Contains(ctx, "Grow a language model out of Prolog facts") || !strings.Contains(ctx, "on the branch quest/pl") {
+		t.Fatalf("system context:\n%s", ctx)
+	}
+	if strings.Contains(m.briefs[0], "Grow a language model") {
+		t.Fatalf("the mission should not be repeated in the brief:\n%s", m.briefs[0])
 	}
 	// The remote has the branch with one commit per cycle, journal included,
 	// and without the volatile state.
@@ -221,7 +233,7 @@ func TestMissionBranchQuestFileAndPush(t *testing.T) {
 	}
 	// Editing QUEST.md steers the next brief.
 	os.WriteFile(filepath.Join(dir, "QUEST.md"), []byte("Focus on tokenization."), 0o644)
-	if !strings.Contains(r.Brief(3, nil), "Focus on tokenization.") {
+	if !strings.Contains(r.SystemContext(), "Focus on tokenization.") {
 		t.Fatal("QUEST.md not re-read")
 	}
 }
@@ -253,5 +265,32 @@ func TestQuestOnMainBranch(t *testing.T) {
 	}
 	if err := q.SetBranch("bad name"); err == nil {
 		t.Fatal("accepted an invalid branch")
+	}
+}
+
+func TestNotesFromFinalAnswer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	gitInit(t, dir)
+	q, _ := Create(dir, "n", "objective")
+	m := &cycleModel{dir: dir, notes: "State: facts in kb/.\nOpen: rules, tests."}
+	r := &Runner{Quest: q, NewAgent: func() *agent.Agent { return agent.New(m, []tools.Tool{tools.WriteFileTool{}}) },
+		Router: lanes.NewRouter(m), MaxCycles: 1, NoControl: true,
+		FileList: func() string { return "Project files (1):\nkb/facts1.pl" }}
+	if err := r.Run(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if q.Notes() != "State: facts in kb/.\nOpen: rules, tests." {
+		t.Fatalf("notes %q", q.Notes())
+	}
+	if m.infers != 0 {
+		t.Fatalf("a separate notes call was made (%d)", m.infers)
+	}
+	if !strings.Contains(m.briefs[0], "Project files (1)") {
+		t.Fatalf("file list missing from the brief:\n%s", m.briefs[0])
+	}
+	rep := ParseReport("DONE: a\nRESULT: b\nNEXT: c\nNOTES: line one\nline two")
+	if rep.Next != "c" || rep.Notes != "line one\nline two" {
+		t.Fatalf("%+v", rep)
 	}
 }

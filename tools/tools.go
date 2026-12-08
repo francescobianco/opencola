@@ -17,13 +17,17 @@ type Forgetter interface {
 
 // Default is OpenCola's tool set, sharing one file-state tracker. Call it
 // once per conversation.
-func Default() []Tool {
+func Default() []Tool { return DefaultIn("") }
+
+// DefaultIn is Default with shell commands run in dir ("" for the current
+// directory).
+func DefaultIn(dir string) []Tool {
 	state := NewFileState()
 	return []Tool{
 		ReadFileTool{State: state},
 		EditFileTool{State: state},
 		WriteFileTool{State: state},
 		SearchTool{},
-		ExecTool{},
+		ExecTool{Dir: dir},
 	}
 }

@@ -9,7 +9,8 @@ import (
 )
 
 type ExecTool struct {
-	MaxBytes int // 0: DefaultExecMaxBytes
+	MaxBytes int    // 0: DefaultExecMaxBytes
+	Dir      string // working directory; "" for the current one
 }
 
 func (e ExecTool) Name() string {
@@ -44,6 +45,7 @@ func (e ExecTool) Execute(ctx context.Context, args string) (string, error) {
 	}
 
 	cmd := exec.CommandContext(ctx, "sh", "-c", parsed.Command)
+	cmd.Dir = e.Dir
 	output, err := cmd.CombinedOutput()
 	return clipOutput(string(output), e.MaxBytes), err
 }

@@ -215,3 +215,11 @@ func TestExecClipsLongOutput(t *testing.T) {
 		t.Fatalf("%q", out)
 	}
 }
+
+func TestExecRunsInDir(t *testing.T) {
+	dir := t.TempDir()
+	out := run(t, ExecTool{Dir: dir}, map[string]any{"command": "pwd"})
+	if real, _ := filepath.EvalSymlinks(dir); strings.TrimSpace(out) != dir && strings.TrimSpace(out) != real {
+		t.Fatalf("pwd %q, want %q", out, dir)
+	}
+}

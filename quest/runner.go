@@ -37,6 +37,9 @@ type Runner struct {
 	NotesLimit int           // characters of notes kept between cycles
 	History    int           // recent cycles shown in the brief
 	NoControl  bool          // don't open the control socket
+	// FileList, when set, returns the project's file list for the brief. It
+	// is kept out of the system prompt because it changes every cycle.
+	FileList func() string
 	// Transcript records the run (nil: none). See package transcript.
 	Transcript *transcript.Writer
 
@@ -198,6 +201,7 @@ type Report struct {
 	Done   string
 	Result string
 	Next   string
+	Notes  string // the rewritten quest notes, when the model gave them (H11)
 	Raw    string
 }
 
@@ -205,8 +209,19 @@ type Report struct {
 // is lenient: whatever is missing falls back to the raw text.
 func ParseReport(text string) Report {
 	rep := Report{Raw: strings.TrimSpace(text)}
+	// NOTES runs to the end of the answer and keeps its lines.
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(strings.TrimLeft(line, "*#- "))
+		if strings.HasPrefix(strings.ToUpper(trimmed), "NOTES:") {
+			first := strings.TrimSpace(strings.TrimLeft(trimmed[6:], "* "))
+			rep.Notes = strings.TrimSpace(first + "\n" + strings.Join(lines[i+1:], "\n"))
+			lines = lines[:i]
+			break
+		}
+	}
 	var cur *string
-	for _, line := range strings.Split(text, "\n") {
+	for _, line := range lines {
 		trimmed := strings.TrimSpace(strings.TrimLeft(line, "*#- "))
 		upper := strings.ToUpper(trimmed)
 		switch {
@@ -231,12 +246,31 @@ func ParseReport(text string) Report {
 	return rep
 }
 
-// Brief is the user message that opens a cycle.
-func (r *Runner) Brief(cycle int, guidance []string) string {
+// SystemContext is the part of a quest's prompt that stays the same from one
+// cycle to the next: the mission, how cycles work, the repository and the
+// rules. It belongs in the system prompt, so that the engine can keep it in
+// its prompt cache across cycles (H10). It changes only when QUEST.md does.
+func (r *Runner) SystemContext() string {
 	q := r.Quest
 	var b strings.Builder
 	fmt.Fprintf(&b, "QUEST (open-ended, never finished):\n%s\n\n", compact(q.Mission(), 3000))
-	fmt.Fprintf(&b, "This is cycle %d. There is no final state. Your job in this cycle is to push the quest forward by one concrete, meaningful increment: write or improve code, run it, test an idea, or record a finding in a file.\n\n", cycle)
+	b.WriteString("You work on this quest in cycles. Each cycle is a fresh session that starts from the quest notes (your memory) and the recent cycles. There is no final state: in each cycle push the quest forward by one concrete, meaningful increment: write or improve code, run it, test an idea, or record a finding in a file.\n\n")
+	remote := "it is not pushed anywhere (no origin)"
+	if !r.NoPush && q.Remote() != "" {
+		remote = "OpenCola pushes the branch to origin so the operators can follow it"
+	}
+	fmt.Fprintf(&b, "Repository: %s is a git repository on the branch %s. After each cycle OpenCola commits all your changes and the journal, and %s. Do not switch branches or rewrite history. The mission is defined in %s, which the operator may edit.\n\n", q.Workspace, q.Branch(), remote, MissionFile)
+	fmt.Fprintf(&b, "Rules: work inside %s. Keep the increment small enough to finish in one cycle (at most %d tool steps). Leave things in a working state.\n\n", q.Workspace, max(r.MaxSteps-2, 1))
+	fmt.Fprintf(&b, "End your final answer with exactly these lines:\nDONE: <what you did>\nRESULT: <what you observed, the outcome>\nNEXT: <the most promising next step>\nNOTES:\n<the quest notes rewritten for the next cycle, at most %d characters: state of the work, key decisions, what works and what does not, open threads, next ideas, operator wishes. Plain text, dense.>", r.NotesLimit)
+	return b.String()
+}
+
+// Brief is the user message that opens a cycle: only what changes from one
+// cycle to the next.
+func (r *Runner) Brief(cycle int, guidance []string) string {
+	q := r.Quest
+	var b strings.Builder
+	fmt.Fprintf(&b, "This is cycle %d of the quest.\n\n", cycle)
 	if d := q.Direction(); d != "" {
 		fmt.Fprintf(&b, "Standing direction from the operator (follow it): %s\n\n", d)
 	}
@@ -259,13 +293,12 @@ func (r *Runner) Brief(cycle int, guidance []string) string {
 		}
 		b.WriteString("\n")
 	}
-	remote := "it is not pushed anywhere (no origin)"
-	if !r.NoPush && q.Remote() != "" {
-		remote = "OpenCola pushes the branch to origin so the operators can follow it"
+	if r.FileList != nil {
+		if files := r.FileList(); files != "" {
+			b.WriteString(files + "\n\n")
+		}
 	}
-	fmt.Fprintf(&b, "Repository: %s is a git repository on the mission branch %s. After this cycle OpenCola commits all your changes and the journal, and %s. Do not switch branches or rewrite history; you may commit yourself. The mission is defined in %s, which the operator may edit.\n\n", q.Workspace, q.Branch(), remote, MissionFile)
-	fmt.Fprintf(&b, "Rules: work inside %s. Keep the increment small enough to finish in this cycle (at most %d tool steps). Leave things in a working state.\n", q.Workspace, max(r.MaxSteps-2, 1))
-	b.WriteString("End your final answer with exactly these three lines:\nDONE: <what you did>\nRESULT: <what you observed, the outcome>\nNEXT: <the most promising next step>")
+	b.WriteString("Do this cycle's increment now, and end with DONE, RESULT, NEXT and NOTES.")
 	return b.String()
 }
 
@@ -451,15 +484,13 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 		r.Transcript.Event("oracle", map[string]any{"cycle": n, "question": "progress", "answer": res.Answer, "confidence": res.Confidence})
 	}
 
-	r.activity(fmt.Sprintf("cycle %d: updating notes", n))
-	if notes, err := r.Router.Infer(ctx, lanes.InferRequest{
-		System:    "You maintain the memory of an endless software project. Be dense and factual.",
-		Prompt:    r.notesPrompt(rep, changed, guidance),
-		MaxTokens: r.NotesLimit / 3,
-		Thinking:  boolPtr(false),
-	}); err == nil && strings.TrimSpace(notes.Text) != "" {
-		_ = q.saveNotes(truncate(notes.Text, r.NotesLimit))
-		r.Transcript.Event("notes", map[string]any{"cycle": n, "chars": len(notes.Text), "text": notes.Text})
+	if rep.Notes != "" {
+		// The model rewrote its memory in its final answer (H11): no extra
+		// call that would read the whole context again.
+		_ = q.saveNotes(truncate(rep.Notes, r.NotesLimit))
+		r.Transcript.Event("notes", map[string]any{"cycle": n, "chars": len(rep.Notes), "source": "final answer", "text": rep.Notes})
+	} else {
+		r.updateNotes(ctx, n, rep, changed, guidance)
 	}
 
 	operator := ""
@@ -490,6 +521,22 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 	r.activity(fmt.Sprintf("cycle %d finished", n))
 	r.Transcript.Event("cycle_end", map[string]any{"cycle": n, "secs": time.Since(start).Seconds(), "progress": progress})
 	return nil
+}
+
+// updateNotes asks the model for new notes in a separate call, when the
+// final answer did not carry them.
+func (r *Runner) updateNotes(ctx context.Context, n int, rep Report, changed, guidance []string) {
+	q := r.Quest
+	r.activity(fmt.Sprintf("cycle %d: updating notes", n))
+	if notes, err := r.Router.Infer(ctx, lanes.InferRequest{
+		System:    "You maintain the memory of an endless software project. Be dense and factual.",
+		Prompt:    r.notesPrompt(rep, changed, guidance),
+		MaxTokens: r.NotesLimit / 3,
+		Thinking:  boolPtr(false),
+	}); err == nil && strings.TrimSpace(notes.Text) != "" {
+		_ = q.saveNotes(truncate(notes.Text, r.NotesLimit))
+		r.Transcript.Event("notes", map[string]any{"cycle": n, "chars": len(notes.Text), "text": notes.Text})
+	}
 }
 
 func (r *Runner) notesPrompt(rep Report, changed, guidance []string) string {

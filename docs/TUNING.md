@@ -66,6 +66,22 @@ cycle. Three transcripts: cycle 3 (twice, interrupted once), cycle 4, cycle
   in the workspace, so it stops writing `cd <workspace> &&`. Encourage test
   files over inline test programs.
 
+**Implemented** (to be measured from the next Mac cycles):
+
+- H10: a quest's system prompt is base + environment card + the quest's
+  stable context (mission, how cycles work, repository, rules, report
+  format). The file list moved to the end of the brief. The brief now holds
+  only what changes: cycle number, direction, operator messages, notes,
+  recent cycles, files.
+- H11: the final answer ends with a `NOTES:` section; when present, it
+  becomes the notes and the separate notes call is skipped (kept as a
+  fallback).
+- H12: the base system prompt says commands already run in the working
+  directory, to keep tests in files, and to change files with `edit_file`.
+  Quest commands run in the quest's workspace.
+- Engine: `--cache-ram 2048` on the Mac. It was already on with the default
+  of 8192 MiB, too large next to a 10 GB mmap'd model in 16 GB of RAM.
+
 ---
 
 ## 2026-12-08: phase 4, targeted reads (H7 pending)
