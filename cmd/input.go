@@ -530,6 +530,61 @@ func (r *InputReader) showMatches(matches []string) {
 	r.renderLine()
 }
 
+// panelRows lays the input out as rows for the TUI's panel (the model menu
+// above the line), each narrower than width, with the cursor's row and
+// 1-based column among them.
+func (r *InputReader) panelRows(width int) ([]string, int, int) {
+	avail := max(width-3, 1)
+	var rows []string
+	if r.modelMenuActive && len(r.modelOptions) > 0 {
+		for i := 0; i < r.modelMenuVisibleRows(); i++ {
+			idx := r.modelMenuOffset + i
+			if idx >= len(r.modelOptions) {
+				break
+			}
+			m := r.modelOptions[idx]
+			label := m.Name
+			if label == "" {
+				label = m.ID
+			}
+			cur := "  "
+			if idx == r.modelMenuSelected {
+				cur = "> "
+			}
+			line := cur + label
+			if label != m.ID {
+				line += " (" + m.ID + ")"
+			}
+			if m.ID == r.currentModel {
+				line += " *"
+			}
+			rows = append(rows, truncateWidth(line, width-1))
+		}
+	}
+	curRow, curCol := len(rows), 3
+	pos := 0 // runes of the buffer before the current line
+	for i, line := range strings.Split(string(r.buffer), "\n") {
+		runes := []rune(line)
+		prefix := "  "
+		if i == 0 {
+			prefix = "> "
+		}
+		start := len(rows)
+		for k := 0; k == 0 || k < len(runes); k += avail {
+			end := min(k+avail, len(runes))
+			rows = append(rows, prefix+string(runes[k:end]))
+			prefix = "  "
+		}
+		if r.cursorPos >= pos && r.cursorPos <= pos+len(runes) {
+			col := r.cursorPos - pos
+			row := min(col/avail, len(rows)-1-start)
+			curRow, curCol = start+row, 3+col-row*avail
+		}
+		pos += len(runes) + 1
+	}
+	return rows, curRow, curCol
+}
+
 // rowsNeeded is how many rows the line and its menu take at this width.
 func (r *InputReader) rowsNeeded(termWidth int) int {
 	rows := 0

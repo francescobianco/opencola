@@ -40,6 +40,15 @@ has() { grep -qF -- "$2" <<<"$1"; }
 echo "[1] the model the engine serves"
 has "$(status_line)" "Model: fake-model"; check "status bar shows the engine's model" $? "$(status_line)"
 
+echo "[1b] typing redraws the input line in place"
+for c in c i a o; do tmux send-keys -t "$T" -l "$c"; sleep 0.1; done
+sleep 0.2
+s=$(screen)
+[ "$(grep -c '^> ' <<<"$s")" -eq 1 ] && [ "$(tail -3 <<<"$s" | head -1)" = "> ciao" ] && [ -z "$(tail -2 <<<"$s" | head -1)" ] && [ -z "$(tail -4 <<<"$s" | head -1)" ]
+check "one prompt, blank rows above and below it" $? "$(tail -5 <<<"$s")"
+for i in 1 2 3 4; do tmux send-keys -t "$T" BSpace; done
+sleep 0.2
+
 echo "[2] streaming lays text out between words"
 prompt "slow answer please"
 sleep 2
@@ -51,8 +60,8 @@ answer=$(sed -n '/ task   /,/ done   /p' <<<"$out" | sed '1d;$d' | tr '\n' ' ' |
 check "answer intact, broken only between words" $? "'$answer'"
 ! has "$(sed -n '/ task   /,/ done   /p' <<<"$out")" "typed during"
 check "keys typed during the run are not echoed into the answer" $? "$(sed -n '/ task   /,/ done   /p' <<<"$out")"
-has "$(screen | tail -2 | head -1)" "> typed during the run"
-check "the input line stays live during the run" $? "$(screen | tail -2 | head -1)"
+has "$(screen | tail -3 | head -1)" "> typed during the run"
+check "the input line stays live during the run" $? "$(screen | tail -3 | head -1)"
 for i in $(seq 1 21); do tmux send-keys -t "$T" BSpace; done
 
 echo "[3] Esc and Ctrl-C stop a run, the session goes on"
@@ -89,9 +98,10 @@ sleep 1.5
 prompt "hello queued"
 prompt "think queued"
 sleep 0.4
-q=$(screen | tail -4 | head -2)
+q=$(screen | tail -6 | head -2)
 has "$q" "queued: hello queued" && has "$q" "queued: think queued"
 check "queued messages shown above the input" $? "$q"
+[ -z "$(screen | tail -4 | head -1)" ]; check "blank row between the queue and the input" $? "$(screen | tail -6)"
 has "$(status_line)" "2 queued"; check "status bar counts the queue" $? "$(status_line)"
 has "$(status_line)" "writing"; check "status bar shows the phase" $? "$(status_line)"
 sleep 8

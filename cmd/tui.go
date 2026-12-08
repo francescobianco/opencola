@@ -82,12 +82,14 @@ func runAgentMode(initialPrompt string, detect, resume bool) error {
 			defer term.Restore(fd, state)
 		}
 	}
-	fmt.Print("\x1b[>1u") // kitty keyboard protocol: shift+enter
-	defer fmt.Print("\x1b[<1u")
+	if os.Getenv("TERMINAL_EMULATOR") == "" { // JetBrains terminals do not know it
+		fmt.Print("\x1b[>1u") // kitty keyboard protocol: shift+enter
+		defer fmt.Print("\x1b[<1u")
+	}
 
 	t.input.redraw = t.redrawHeld
 	t.input.onEscape = t.onEscape
-	t.input.say = t.say
+	t.input.say = t.sayHeld
 
 	t.renderInitialLayout(true)
 	if resume {
@@ -116,16 +118,33 @@ func runAgentMode(initialPrompt string, detect, resume bool) error {
 	return nil
 }
 
-// ---- layout ----------------------------------------------------------------
+// ---- screen ----------------------------------------------------------------
+//
+// Output is printed in the terminal's normal flow and scrolls into its own
+// history; only the panel at the bottom (the line being streamed, a blank
+// row, the queued messages, the input, a blank row, the status bar) is
+// redrawn (the queue above the input, the blank rows always there), with
+// relative cursor moves only: no scroll region, no absolute
+// rows. That is what works the same in every terminal (xterm, tmux,
+// JetBrains, VS Code), and it keeps the scrollback.
 
-// renderInitialLayout clears the screen and draws the banner just above the
-// input line.
+// liveScreen is what the TUI knows of the panel on the screen.
+type liveScreen struct {
+	cursorRow int      // the cursor's row within the panel, 0-based
+	minRows   int      // the panel is padded to this height, so it stays at the bottom
+	history   []string // the last lines printed, to draw the screen again
+}
+
+const historyKeep = 2000
+
+// renderInitialLayout clears the screen and prints the banner, with the
+// panel at the bottom.
 func (t *TUI) renderInitialLayout(showBanner bool) {
-	height, width := getTerminalHeight(), getTerminalWidth()
+	t.input.mu.Lock()
+	defer t.input.mu.Unlock()
 	terminalMu.Lock()
-	fmt.Print("\033[r\033[2J\033[H")
-	t.regionBottom = max(height-2, 1)
-	fmt.Printf("\033[1;%dr", t.regionBottom)
+	defer terminalMu.Unlock()
+	t.scr.history = nil
 	if showBanner {
 		hint := "type /help for a list of commands"
 		if !t.ag.IsConnected() {
@@ -133,74 +152,149 @@ func (t *TUI) renderInitialLayout(showBanner bool) {
 		}
 		var banner []string
 		for _, text := range []string{"OpenCola the coding agent for models on your machine", author, hint} {
-			banner = append(banner, wrapWords(text, width, 0)...)
+			banner = append(banner, wrapWords(text, getTerminalWidth()-1, 0)...)
 		}
 		banner[0] = strings.Replace(banner[0], "OpenCola", "\033[1;97mOpenCola\033[0m", 1)
-		// The banner ends one blank line above the line being written.
-		fmt.Printf("\033[%d;1H", max(t.regionBottom-len(banner)-1, 1))
-		for _, l := range banner {
-			fmt.Print(l + "\r\n")
-		}
+		t.scr.history = banner
 	}
-	terminalMu.Unlock()
-	t.relayout()
-	t.renderStatusBar()
+	t.fullRepaintLocked()
 }
 
-// relayout lays the bottom panel out again, from outside the editor.
+// relayout draws the panel again, from outside the editor.
 func (t *TUI) relayout() {
 	t.input.mu.Lock()
 	defer t.input.mu.Unlock()
 	t.redrawHeld()
 }
 
-// redrawHeld lays the panel out; the caller holds input.mu (the editor,
-// while it handles a key).
+// redrawHeld draws the panel; the caller holds input.mu (the editor, while
+// it handles a key).
 func (t *TUI) redrawHeld() {
 	terminalMu.Lock()
 	defer terminalMu.Unlock()
-	t.layoutLocked()
+	t.paintLocked("")
 }
 
-// layoutLocked fits the scroll region above the panel (queued messages and
-// input), moving the output instead of covering it when the panel grows,
-// and draws the panel.
-func (t *TUI) layoutLocked() {
-	height, width := getTerminalHeight(), getTerminalWidth()
-	queued := t.queueLines(width)
-	panel := len(queued) + t.input.rowsNeeded(width)
-	panel = min(panel, max(height-3, 1))
-	bottom := max(height-1-panel, 1)
-	if t.regionBottom == 0 {
-		t.regionBottom = bottom
-	}
-	switch {
-	case bottom < t.regionBottom:
-		// The panel grows: scroll the output up, so that its last lines
-		// stay visible above the panel and the line being written stays
-		// the region's last row.
-		fmt.Printf("\033[1;%dr\033[%d;1H", t.regionBottom, t.regionBottom)
-		fmt.Print(strings.Repeat("\n", t.regionBottom-bottom))
-	case bottom > t.regionBottom:
-		// The panel shrinks: clear the rows it leaves and scroll the output
-		// down onto them.
-		for row := t.regionBottom + 1; row <= bottom; row++ {
-			fmt.Printf("\033[%d;1H\033[2K", row)
-		}
-		fmt.Printf("\033[1;%dr\033[%dT", bottom, bottom-t.regionBottom)
-	}
-	t.regionBottom = bottom
-	fmt.Printf("\033[1;%dr", bottom)
+// print adds lines to the output, above the panel.
+func (t *TUI) print(text string) {
+	t.input.mu.Lock()
+	defer t.input.mu.Unlock()
+	t.printHeld(text)
+}
 
-	for row := bottom + 1; row < height; row++ {
-		fmt.Printf("\033[%d;1H\033[2K", row)
+// printHeld is print for a caller holding input.mu.
+func (t *TUI) printHeld(text string) {
+	terminalMu.Lock()
+	defer terminalMu.Unlock()
+	t.commitStreamLocked()
+	t.paintLocked(text)
+}
+
+// paintLocked prints committed (whole lines) above the panel and draws the
+// panel below it, leaving the cursor in the input line.
+func (t *TUI) paintLocked(committed string) {
+	width, height := getTerminalWidth(), getTerminalHeight()
+	committed = strings.ReplaceAll(committed, "\r\n", "\n")
+	if committed != "" && !strings.HasSuffix(committed, "\n") {
+		committed += "\n"
 	}
-	for i, q := range queued {
-		fmt.Printf("\033[%d;1H\033[2m%s\033[0m", bottom+1+i, q)
+	newLines := strings.Count(committed, "\n")
+	rows, curRow, curCol := t.panelRows(width, height)
+
+	// The panel never shrinks on screen while it can stay at the bottom:
+	// blank rows on top fill the place left, until output takes it.
+	t.scr.minRows = min(max(len(rows), t.scr.minRows-newLines), height)
+	if pad := t.scr.minRows - len(rows); pad > 0 {
+		rows = append(make([]string, pad), rows...)
+		curRow += pad
 	}
-	t.input.SetPromptRow(height - 1)
-	t.input.renderedRows, t.input.renderedModelRows = 0, 0
-	t.input.renderLineLocked()
+
+	var b strings.Builder
+	b.WriteString("\033[?2026h\033[?25l\r")
+	if t.scr.cursorRow > 0 {
+		fmt.Fprintf(&b, "\033[%dA", t.scr.cursorRow)
+	}
+	b.WriteString("\033[J")
+	if committed != "" {
+		b.WriteString(strings.ReplaceAll(committed, "\n", "\033[0m\r\n"))
+		lines := strings.Split(strings.TrimSuffix(committed, "\n"), "\n")
+		t.scr.history = append(t.scr.history, lines...)
+		if over := len(t.scr.history) - historyKeep; over > 0 {
+			t.scr.history = append([]string(nil), t.scr.history[over:]...)
+		}
+	}
+	t.writePanel(&b, rows, curRow, curCol)
+	fmt.Print(b.String())
+}
+
+// fullRepaintLocked draws the whole screen again: the last lines of the
+// output, then the panel on the last rows. For a new layout (a resize,
+// /clear, the start).
+func (t *TUI) fullRepaintLocked() {
+	width, height := getTerminalWidth(), getTerminalHeight()
+	rows, curRow, curCol := t.panelRows(width, height)
+	room := height - len(rows)
+	hist := t.scr.history
+	if len(hist) > room {
+		hist = hist[len(hist)-room:]
+	}
+	var b strings.Builder
+	b.WriteString("\033[?2026h\033[?25l\033[H\033[2J")
+	b.WriteString(strings.Repeat("\r\n", room-len(hist)))
+	for _, l := range hist {
+		b.WriteString(truncateWidth(l, width-1) + "\033[0m\r\n")
+	}
+	t.scr.minRows = len(rows)
+	t.writePanel(&b, rows, curRow, curCol)
+	fmt.Print(b.String())
+}
+
+// writePanel writes the panel rows from the cursor down and puts the cursor
+// at (curRow, curCol) of the panel.
+func (t *TUI) writePanel(b *strings.Builder, rows []string, curRow, curCol int) {
+	for i, row := range rows {
+		if i > 0 {
+			b.WriteString("\r\n")
+		}
+		b.WriteString(row + "\033[0m")
+	}
+	if up := len(rows) - 1 - curRow; up > 0 {
+		fmt.Fprintf(b, "\033[%dA", up)
+	}
+	b.WriteString("\r")
+	if curCol > 1 {
+		fmt.Fprintf(b, "\033[%dC", curCol-1)
+	}
+	b.WriteString("\033[?25h\033[?2026l")
+	t.scr.cursorRow = curRow
+}
+
+// panelRows lays the panel out, every row narrower than the terminal (a
+// row that fills the width makes terminals disagree on where the cursor
+// is). It returns the rows and the cursor's row and column (1-based).
+func (t *TUI) panelRows(width, height int) ([]string, int, int) {
+	var rows []string
+	if t.pending != "" {
+		rows = append(rows, styled(t.streamKind, t.pending))
+	}
+	// Always a blank row above the input and one below it.
+	if queued := t.queueLines(width - 1); len(queued) > 0 {
+		rows = append(rows, "")
+		for _, q := range queued {
+			rows = append(rows, "\033[2m"+q)
+		}
+	}
+	rows = append(rows, "")
+	in, curRow, curCol := t.input.panelRows(width)
+	curRow += len(rows)
+	rows = append(rows, in...)
+	rows = append(rows, "", t.statusBarText(width-1))
+	// Too tall for the terminal: drop rows from the top.
+	if over := len(rows) - (height - 1); over > 0 && height > 1 {
+		rows = rows[over:]
+		curRow = max(curRow-over, 0)
+	}
+	return rows, curRow, curCol
 }
 
 // queueLines are the panel rows for the queued messages.
@@ -218,21 +312,6 @@ func (t *TUI) queueLines(width int) []string {
 	return lines
 }
 
-// cursorToInputLocked puts the cursor back where the input line left it.
-func (t *TUI) cursorToInputLocked() {
-	if t.input.cursorRow > 0 {
-		fmt.Printf("\033[%d;%dH", t.input.cursorRow, t.input.cursorCol)
-	}
-}
-
-// reserveStatusLine re-applies the scroll region (setting it homes the
-// cursor: callers save and restore it).
-func (t *TUI) reserveStatusLine() {
-	if t.regionBottom > 0 {
-		fmt.Printf("\033[1;%dr", t.regionBottom)
-	}
-}
-
 // ---- output ----------------------------------------------------------------
 
 // renderEventLog prints an untagged event line.
@@ -241,33 +320,29 @@ func (t *TUI) renderEventLog(message string) { t.event("info", message) }
 // event prints a timestamped line tagged with its lane; long lines continue
 // under the text.
 func (t *TUI) event(lane, message string) {
-	t.endStreamLine()
 	ts := time.Now().Format("15:04:05")
 	tag := fmt.Sprintf("%-6s", lane)
 	prefix := ts + " " + tag + " "
-	f := newFlow(getTerminalWidth(), len(prefix))
+	f := newFlow(getTerminalWidth()-1, len(prefix))
 	text := f.Write(prefix+message) + f.Flush()
 	text = strings.Replace(text, tag, laneStyle[lane]+tag+"\033[0m", 1)
 	text = "\033[2m" + ts + "\033[0m" + strings.TrimPrefix(text, ts)
-	terminalMu.Lock()
-	fmt.Printf("\033[%d;1H\033[2K%s\r\n", t.regionBottom, text)
-	t.cursorToInputLocked()
-	terminalMu.Unlock()
+	t.print(text)
 }
 
 // say prints plain text into the flow (command output).
-func (t *TUI) say(text string) {
+func (t *TUI) say(text string) { t.print(t.sayText(text)) }
+
+// sayHeld is say for a caller holding input.mu (the editor).
+func (t *TUI) sayHeld(text string) { t.printHeld(t.sayText(text)) }
+
+func (t *TUI) sayText(text string) string {
 	text = strings.TrimRight(text, "\n")
 	if strings.TrimSpace(text) == "" {
-		return
+		return ""
 	}
-	t.endStreamLine()
-	f := newFlow(getTerminalWidth(), 0)
-	out := f.Write(text) + f.Flush()
-	terminalMu.Lock()
-	fmt.Printf("\033[%d;1H\033[2K%s\r\n", t.regionBottom, out)
-	t.cursorToInputLocked()
-	terminalMu.Unlock()
+	f := newFlow(getTerminalWidth()-1, 0)
+	return f.Write(text) + f.Flush()
 }
 
 // printBlock prints a whole answer that was not streamed.
@@ -517,10 +592,13 @@ func (t *TUI) phaseText() string {
 	return s
 }
 
-// renderStatusBar draws the last row: logo, then what is happening (spinner,
+// renderStatusBar draws the status bar again (with the rest of the panel).
+func (t *TUI) renderStatusBar() { t.relayout() }
+
+// statusBarText is the last row: logo, then what is happening (spinner,
 // phase, queue), then the model and the engine. The live part comes first,
 // so a narrow terminal cuts the details, not the activity.
-func (t *TUI) renderStatusBar() {
+func (t *TUI) statusBarText(width int) string {
 	t.spinnerMu.Lock()
 	spinning := t.spinning
 	frame := ""
@@ -537,7 +615,6 @@ func (t *TUI) renderStatusBar() {
 	if t.ag.IsConnected() {
 		status, provName, modelName = "Connected", t.ag.ProviderName(), t.ag.ModelName()
 	}
-	width, height := getTerminalWidth(), getTerminalHeight()
 
 	logo := fmt.Sprintf(" OpenCola v%s ", version)
 	live := ""
@@ -566,18 +643,11 @@ func (t *TUI) renderStatusBar() {
 	if pad := width - displayWidth(logo) - displayWidth(live) - displayWidth(rest); pad > 0 {
 		rest += strings.Repeat(" ", pad)
 	}
-
-	terminalMu.Lock()
-	defer terminalMu.Unlock()
-	fmt.Print("\033[?25l\0337\033[r")
-	fmt.Printf("\033[%d;1H\033[2K", height)
-	fmt.Printf("\033[1;97m\033[48;2;0;70;180m%s\033[0m", logo)
+	out := "\033[1;97m\033[48;2;92;46;168m" + logo + "\033[0m"
 	if live != "" {
-		fmt.Printf("\033[48;2;30;90;60m\033[97m%s\033[0m", live)
+		out += "\033[48;2;30;90;60m\033[97m" + live + "\033[0m"
 	}
-	fmt.Printf("\033[48;2;45;55;65m\033[38;2;190;200;210m%s\033[0m", rest)
-	t.reserveStatusLine()
-	fmt.Print("\0338\033[?25h")
+	return out + "\033[48;2;45;55;65m\033[38;2;190;200;210m" + rest + "\033[0m"
 }
 
 // watchEngine reads the machine's shared queue every second, to show in the

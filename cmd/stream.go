@@ -110,7 +110,7 @@ func (t *TUI) saveEngineCache() {
 	}
 	if saved {
 		t.saveSession(true)
-		fmt.Println("Engine cache saved: opencola --continue resumes warm.")
+		t.say("Engine cache saved: opencola --continue resumes warm.")
 	}
 }
 
@@ -188,61 +188,81 @@ func styled(kind int, text string) string {
 
 // streamWrite prints model output as it arrives, laid out between words in
 // the terminal's width. kind is 1 for reasoning, shown dimmed, and 2 for the
-// answer; a change of kind starts a new line.
+// answer; a change of kind starts a new line. Whole lines go to the output;
+// the line still being written is the first row of the panel.
 func (t *TUI) streamWrite(delta string, kind int) {
+	t.input.mu.Lock()
+	defer t.input.mu.Unlock()
 	terminalMu.Lock()
 	defer terminalMu.Unlock()
 
+	committed := ""
 	if kind != t.streamKind {
-		t.closeBlockLocked()
+		committed = t.closeBlockLocked()
 		t.streamKind = kind
 		t.streamFresh = true
 	}
 	if t.streamFresh {
 		delta = strings.TrimLeft(delta, "\r\n")
 		if delta == "" {
+			t.paintLocked(committed)
 			return
 		}
 		t.streamFresh = false
 	}
 	if t.flow == nil {
-		fmt.Printf("\033[%d;1H\033[2K", t.regionBottom)
-		t.flow = newFlow(getTerminalWidth(), 0)
-	} else {
-		t.flowCursorLocked()
+		t.flow = newFlow(getTerminalWidth()-1, 0)
 	}
-	fmt.Print(styled(kind, t.flow.Write(delta)))
+	text := t.pending + t.flow.Write(delta)
+	if i := strings.LastIndex(text, "\r\n"); i >= 0 {
+		committed += styleLines(kind, text[:i])
+		text = text[i+2:]
+	}
+	t.pending = text
 	t.streamed = true
-	t.cursorToInputLocked()
+	t.paintLocked(committed)
 }
 
-// flowCursorLocked puts the cursor where the streamed block goes on: the
-// region's last row, after what is written on it.
-func (t *TUI) flowCursorLocked() {
-	fmt.Printf("\033[%d;%dH", t.regionBottom, min(t.flow.col, getTerminalWidth()-1)+1)
+// styleLines styles each line on its own (a style must not run across the
+// panel) and ends them.
+func styleLines(kind int, text string) string {
+	var b strings.Builder
+	for _, l := range strings.Split(text, "\r\n") {
+		b.WriteString(styled(kind, l) + "\n")
+	}
+	return b.String()
 }
 
-// closeBlockLocked writes what the current block holds back and ends its
-// line, so that whatever comes next starts on a line of its own.
-func (t *TUI) closeBlockLocked() {
+// closeBlockLocked ends the streamed block and returns its last lines, to
+// be printed, so that whatever comes next starts on a line of its own.
+func (t *TUI) closeBlockLocked() string {
 	if t.flow == nil {
-		return
+		return ""
 	}
-	t.flowCursorLocked()
-	fmt.Print(styled(t.streamKind, t.flow.Flush()))
-	if t.flow.midLine() {
-		fmt.Print("\033[0m\r\n")
+	text := t.pending + t.flow.Flush()
+	t.pending, t.flow = "", nil
+	text = strings.TrimSuffix(text, "\r\n")
+	if text == "" {
+		return ""
 	}
-	t.flow = nil
-	t.cursorToInputLocked()
+	return styleLines(t.streamKind, text)
+}
+
+// commitStreamLocked prints what the streamed block holds, ending it.
+func (t *TUI) commitStreamLocked() {
+	if c := t.closeBlockLocked(); c != "" {
+		t.paintLocked(c)
+	}
+	t.streamKind = 0
 }
 
 // endStreamLine ends the streamed block in progress.
 func (t *TUI) endStreamLine() {
+	t.input.mu.Lock()
+	defer t.input.mu.Unlock()
 	terminalMu.Lock()
 	defer terminalMu.Unlock()
-	t.closeBlockLocked()
-	t.streamKind = 0
+	t.commitStreamLocked()
 }
 
 func (t *TUI) recordUsage(u provider.Usage) {
@@ -260,9 +280,9 @@ func (t *TUI) engineStats() string {
 	used := t.usage.PromptTokens + t.usage.CompletionTokens
 	switch {
 	case t.ctxSize > 0:
-		parts = append(parts, fmt.Sprintf("ctx %s/%s %d%%", formatTokens(used), formatTokens(t.ctxSize), used*100/t.ctxSize))
+		parts = append(parts, fmt.Sprintf("Context: %s/%s %d%%", formatTokens(used), formatTokens(t.ctxSize), used*100/t.ctxSize))
 	case used > 0:
-		parts = append(parts, "ctx "+formatTokens(used))
+		parts = append(parts, "Context: "+formatTokens(used))
 	}
 	if t.usage.PredictedPerSecond > 0 {
 		parts = append(parts, fmt.Sprintf("%.1f tok/s", t.usage.PredictedPerSecond))

@@ -227,30 +227,31 @@ type TUI struct {
 	modelReady  chan struct{}  // closed when the engine's model list has been read
 
 	// The continuous TUI (tui.go).
-	regionBottom int                // last row of the output region
-	queueMu      sync.Mutex         // guards queue, runCancel, keyTaker
-	queue        []string           // lines waiting for the runner
-	runCancel    context.CancelFunc // stops the run in progress
-	keyTaker     chan rune          // a command reading keys itself
-	wake         chan struct{}
-	quit         chan struct{}
-	quitOnce     sync.Once
-	lastCtrlC    time.Time
-	phase        string     // what the run is doing (under spinnerMu)
-	phaseAt      time.Time  // since when
-	phaseTokens  int        // tokens streamed in this phase
-	engineNote   string     // other processes on the engine (under spinnerMu)
-	streamKind   int        // 0 none, 1 reasoning, 2 content
-	streamFresh  bool       // drop leading newlines of the next output block
-	persist      *persister // conversation and engine cache of this project
-	baseURL      string     // endpoint of the active provider
-	sessPrompt   int        // prompt tokens this session
-	sessCached   int        // of which reused from the engine cache
-	runCalls     int        // model calls in the current run
-	runTokens    int        // tokens generated in the current run
-	spinning     bool
-	spinnerMu    sync.Mutex
-	spinnerDone  chan struct{}
+	scr         liveScreen         // the panel on the screen (tui.go)
+	pending     string             // the streamed line still being written
+	queueMu     sync.Mutex         // guards queue, runCancel, keyTaker
+	queue       []string           // lines waiting for the runner
+	runCancel   context.CancelFunc // stops the run in progress
+	keyTaker    chan rune          // a command reading keys itself
+	wake        chan struct{}
+	quit        chan struct{}
+	quitOnce    sync.Once
+	lastCtrlC   time.Time
+	phase       string     // what the run is doing (under spinnerMu)
+	phaseAt     time.Time  // since when
+	phaseTokens int        // tokens streamed in this phase
+	engineNote  string     // other processes on the engine (under spinnerMu)
+	streamKind  int        // 0 none, 1 reasoning, 2 content
+	streamFresh bool       // drop leading newlines of the next output block
+	persist     *persister // conversation and engine cache of this project
+	baseURL     string     // endpoint of the active provider
+	sessPrompt  int        // prompt tokens this session
+	sessCached  int        // of which reused from the engine cache
+	runCalls    int        // model calls in the current run
+	runTokens   int        // tokens generated in the current run
+	spinning    bool
+	spinnerMu   sync.Mutex
+	spinnerDone chan struct{}
 }
 
 // endpointSetup is the configuration loaded at startup and the endpoint
@@ -653,7 +654,12 @@ func (t *TUI) printGoodbye() {
 	t.stopSpinner()
 	terminalMu.Lock()
 	defer terminalMu.Unlock()
-	fmt.Print("\033[r\033[2J\033[H\r\nGoodbye! Thanks for using OpenCola. See you next time!\r\n\r\n")
+	// The conversation stays on the screen; the panel gives way.
+	fmt.Print("\r")
+	if t.scr.cursorRow > 0 {
+		fmt.Printf("\033[%dA", t.scr.cursorRow)
+	}
+	fmt.Print("\033[J\r\nGoodbye! Thanks for using OpenCola. See you next time!\r\n\r\n")
 }
 
 func showModelMenu(models []provider.ModelInfo) string {

@@ -6,19 +6,19 @@ import (
 	"syscall"
 )
 
-// watchResize keeps the layout when the terminal changes size: the output
-// region, the panel and the status bar are laid out again, and a streamed
-// block goes on in the new width.
+// watchResize draws the screen again when the terminal changes size; a
+// streamed block goes on in the new width.
 func (t *TUI) watchResize() {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGWINCH)
 	for range ch {
+		t.input.mu.Lock()
 		terminalMu.Lock()
 		if t.flow != nil {
-			t.flow.width = max(getTerminalWidth(), 10)
+			t.flow.width = max(getTerminalWidth()-1, 10)
 		}
+		t.fullRepaintLocked()
 		terminalMu.Unlock()
-		t.relayout()
-		t.renderStatusBar()
+		t.input.mu.Unlock()
 	}
 }

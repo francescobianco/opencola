@@ -346,7 +346,7 @@ func (p *pilot) drawChromeLocked() {
 	restPart := string([]rune(status)[logoLen:])
 
 	fmt.Printf("\x1b[%d;1H\x1b[2K", h)
-	fmt.Printf("\x1b[1;97m\x1b[48;2;0;70;180m%s\x1b[0m", logoPart)
+	fmt.Printf("\x1b[1;97m\x1b[48;2;92;46;168m%s\x1b[0m", logoPart)
 	fmt.Printf("\x1b[48;2;45;55;65m\x1b[38;2;190;200;210m%s\x1b[0m", restPart)
 
 	if p.focusFreebuff.Load() {
