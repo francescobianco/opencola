@@ -250,3 +250,74 @@ func TestExecTimeoutKillsTheWholeGroup(t *testing.T) {
 		t.Fatalf("stdin not closed: %q %v", out, err)
 	}
 }
+
+func TestSyntaxCheckAfterWrite(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		args, _ := json.Marshal(map[string]string{"path": filepath.Join(dir, name), "content": content})
+		out, err := WriteFileTool{}.Execute(context.Background(), string(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	for name, bad := range map[string]string{
+		"a.py":   "def f(:\n    pass\n",
+		"a.json": "{\"a\": 1,\n \"b\": }\n",
+		"a.sh":   "if true; then\n echo x\n",
+		"a.go":   "package a\nfunc f( {\n}\n",
+	} {
+		if name == "a.go" && !have("gofmt") {
+			continue
+		}
+		if out := write(name, bad); !strings.Contains(out, "syntax error") {
+			t.Errorf("%s: no syntax error reported: %q", name, out)
+		}
+	}
+	for name, good := range map[string]string{
+		"b.py": "def f():\n    pass\n", "b.json": "{\"a\": 1}\n", "b.sh": "echo ok\n", "b.go": "package a\n\nfunc f() {}\n", "b.txt": "{{{",
+	} {
+		if out := write(name, good); strings.Contains(out, "OpenCola check") {
+			t.Errorf("%s: false alarm: %q", name, out)
+		}
+	}
+	if out := write("bad2.json", "{\n\"a\": 1,\n\"b\": }"); !strings.Contains(out, "line 3") {
+		t.Errorf("json line: %q", out)
+	}
+}
+
+func TestTimeoutDiagnosis(t *testing.T) {
+	busy, err := ExecTool{Timeout: 1500 * time.Millisecond}.Execute(context.Background(),
+		`{"command":"python3 -c 'while True: pass'"}`)
+	if err == nil || !strings.Contains(busy, "infinite loop") || !strings.Contains(busy, "In Python") {
+		t.Fatalf("busy: %q", busy)
+	}
+	idle, _ := ExecTool{Timeout: 800 * time.Millisecond}.Execute(context.Background(), `{"command":"sleep 30"}`)
+	if !strings.Contains(idle, "idle") || !strings.Contains(idle, "sleep") {
+		t.Fatalf("idle: %q", idle)
+	}
+	if d := timeoutDiagnosis(2*time.Minute, time.Minute, []procSample{{"sh", 0}, {"swipl", 99.8}}); !strings.Contains(d, "call_with_depth_limit") {
+		t.Fatalf("prolog hint: %q", d)
+	}
+}
+
+func TestPrologCheck(t *testing.T) {
+	if !have("swipl") {
+		t.Skip("swipl not installed")
+	}
+	dir := t.TempDir()
+	check := func(content string) string {
+		p := filepath.Join(dir, "x.pl")
+		os.WriteFile(p, []byte(content), 0o644)
+		return CheckSyntax(context.Background(), p)
+	}
+	if n := check("parent(a, b).\nfoo(X :- bar(X).\n"); !strings.Contains(n, "syntax error") || !strings.Contains(n, "x.pl:2") {
+		t.Fatalf("syntax: %q", n)
+	}
+	if n := check("p(X, Y) :- q(X).\nq(1).\n"); !strings.Contains(n, "singleton") || !strings.Contains(n, "Y") {
+		t.Fatalf("singleton: %q", n)
+	}
+	if n := check(":- op(700, xfx, ===>).\nrule(a ===> b).\n:- initialization(halt(3)).\n"); n != "" {
+		t.Fatalf("good file flagged (or a directive was run): %q", n)
+	}
+}

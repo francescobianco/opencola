@@ -83,5 +83,9 @@ func (e EditFileTool) Execute(ctx context.Context, args string) (string, error) 
 	if a.NewText == "" {
 		newLines = 0
 	}
-	return fmt.Sprintf("Edited %s at line %d: %d lines replaced by %d.", a.Path, line, oldLines, newLines), nil
+	msg := fmt.Sprintf("Edited %s at line %d: %d lines replaced by %d.", a.Path, line, oldLines, newLines)
+	if note := CheckSyntax(ctx, a.Path); note != "" {
+		msg += "\n" + note
+	}
+	return msg, nil
 }

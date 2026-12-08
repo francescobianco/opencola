@@ -4,4 +4,11 @@ package tools
 
 import "os/exec"
 
-func ownProcessGroup(cmd *exec.Cmd) {}
+type procSample struct {
+	Comm string
+	CPU  float64
+}
+
+func ownProcessGroup(cmd *exec.Cmd, beforeKill func(pgid int)) {}
+
+func sampleGroup(pgid int) []procSample { return nil }

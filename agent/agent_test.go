@@ -168,3 +168,23 @@ func TestLastStepIsAnnounced(t *testing.T) {
 		t.Fatal("tool list must stay identical on the last step")
 	}
 }
+
+func TestRepeatWatch(t *testing.T) {
+	w := newRepeatWatch()
+	tc := provider.ToolCall{Name: "exec", Arguments: `{"command":"swipl -g t"}`}
+	if n := w.check(1, tc, "ERROR: foo", true); n != "" {
+		t.Fatalf("first call flagged: %s", n)
+	}
+	if n := w.check(2, tc, "ERROR: foo", true); !strings.Contains(n, "step 1") {
+		t.Fatalf("repeat not flagged: %q", n)
+	}
+	// Different commands, same error: the third time it is pointed out.
+	other := provider.ToolCall{Name: "exec", Arguments: `{"command":"swipl -g t2"}`}
+	if n := w.check(3, other, "loading\nERROR: foo", true); !strings.Contains(n, "third") {
+		t.Fatalf("same failure not flagged: %q", n)
+	}
+	// Same command, new output (the code changed): fine.
+	if n := w.check(4, tc, "ok", false); n != "" {
+		t.Fatalf("changed output flagged: %q", n)
+	}
+}

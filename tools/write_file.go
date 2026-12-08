@@ -62,7 +62,11 @@ func (w WriteFileTool) Execute(ctx context.Context, args string) (string, error)
 		return "", err
 	}
 	w.State.markWhole(parsed.Path, parsed.Content)
-	return fmt.Sprintf("Wrote %s (%d lines).", parsed.Path, strings.Count(parsed.Content, "\n")+1), nil
+	msg := fmt.Sprintf("Wrote %s (%d lines).", parsed.Path, strings.Count(parsed.Content, "\n")+1)
+	if note := CheckSyntax(ctx, parsed.Path); note != "" {
+		msg += "\n" + note
+	}
+	return msg, nil
 }
 
 var ErrInvalidArgs = &InvalidArgsError{}

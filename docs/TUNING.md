@@ -7,6 +7,36 @@ given machine, model and engine configuration.
 
 ---
 
+## 2026-12-09: the night the quest waited 23 hours on one command
+
+**What happened.** Cycle 6 started at 00:57. At 01:04 the model ran
+`swipl -q -g "consult(...), vocabulary(V) ..."`; `vocabulary/1`, still
+buggy, looped forever. `exec` had no deadline, so the quest waited on it
+until the morning: 22 h 50 min, 1370 CPU minutes. No cycle ended, so the
+stop, the engine restart with `--cache-ram` and every measurement of
+phase 4 and H10-H12 never happened. The engine sat idle all night.
+
+**Principle.** A small local model does not notice by itself that a
+program loops, that a file it wrote does not parse, or that it is running
+in circles. The environment has to notice, and put a clear diagnosis in
+the context. Fixes:
+
+- **Deadline.** `exec` stops a command after 120 s (`timeout_s` up to
+  600). Commands run in their own process group and the whole group is
+  killed; stdin is empty.
+- **Loop diagnosis.** Before killing, OpenCola looks at the group's
+  processes: one burning a core with no output is reported as almost
+  certainly an infinite loop, with hints for the language (Prolog: base
+  case never reached, left recursion, failure-driven `repeat`, unbounded
+  generators; `call_with_depth_limit/3`, `call_with_time_limit/2`). A quiet
+  group is reported as waiting for input, the network or a lock.
+- **Syntax check on every write and edit**, with the language's own parser
+  (swipl reading terms without running directives, python3 ast, gofmt -e,
+  bash -n, node --check, JSON). Prolog singleton variables are reported
+  too: in a weak model's Prolog they are usually the bug.
+- **Circles.** The same call with the same result, or the same failure for
+  the third time, gets a note telling the model to change something first.
+
 ## 2026-12-08: first audit of the Mac quest (cycles 3 to 5)
 
 **Setup.** Mac, Intel i7-6700HQ, CPU-only llama.cpp, qwen4-35b-a3b

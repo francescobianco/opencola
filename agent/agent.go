@@ -149,6 +149,7 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 
 	var result strings.Builder
 	tools := a.getToolDefinitions()
+	repeats := newRepeatWatch()
 
 	for step := 1; step <= a.maxSteps; step++ {
 		log("querying model %s", a.provider.ModelName())
@@ -191,6 +192,9 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 			}
 			toolStart := time.Now()
 			output, failed := a.runTool(ctx, tc, log)
+			if note := repeats.check(step, tc, output, failed); note != "" {
+				output += "\n\n" + note
+			}
 			if hooks.OnToolResult != nil {
 				hooks.OnToolResult(step, tc, output, failed, time.Since(toolStart).Seconds())
 			}
@@ -267,4 +271,70 @@ func (a *Agent) forgetFiles() {
 			f.Forget()
 		}
 	}
+}
+
+// repeatWatch notices a run going in circles, which a small model does not
+// see by itself: the same call giving the same result again, or the same
+// failure over and over.
+type repeatWatch struct {
+	calls    map[string]repeatSeen // tool + arguments -> first time seen
+	failures map[string]int        // failure output -> times seen
+}
+
+type repeatSeen struct {
+	step   int
+	output string
+}
+
+func newRepeatWatch() *repeatWatch {
+	return &repeatWatch{calls: map[string]repeatSeen{}, failures: map[string]int{}}
+}
+
+func (w *repeatWatch) check(step int, tc provider.ToolCall, output string, failed bool) string {
+	sameFailures := 0
+	if failed {
+		sig := failureSignature(output)
+		w.failures[sig]++
+		sameFailures = w.failures[sig]
+	}
+	key := tc.Name + "\x00" + strings.Join(strings.Fields(tc.Arguments), " ")
+	prev, seen := w.calls[key]
+	if !seen {
+		w.calls[key] = repeatSeen{step, output}
+	}
+	switch {
+	case seen && prev.output == output && tc.Name != "write_file" && tc.Name != "edit_file":
+		return fmt.Sprintf("[OpenCola: you already made this exact call at step %d and got the same result. Running it again will not change anything: change the code or the command first, or explain what you expected.]", prev.step)
+	case sameFailures >= 3:
+		return fmt.Sprintf("[OpenCola: this is the same failure for the %s time. What you are trying does not address its cause: stop and read the error message, or look at the code it points to, before trying again.]", ordinal(sameFailures))
+	}
+	return ""
+}
+
+// failureSignature keeps the lines that say what went wrong, so that the
+// same error from slightly different commands counts as the same failure.
+func failureSignature(output string) string {
+	var keep []string
+	for _, line := range strings.Split(output, "\n") {
+		l := strings.ToLower(line)
+		if strings.Contains(l, "error") || strings.Contains(l, "exception") || strings.Contains(l, "warning") || strings.Contains(l, "fail") {
+			keep = append(keep, strings.TrimSpace(line))
+		}
+	}
+	if len(keep) == 0 {
+		return strings.TrimSpace(output)
+	}
+	return strings.Join(keep, "\n")
+}
+
+func ordinal(n int) string {
+	switch n {
+	case 3:
+		return "third"
+	case 4:
+		return "fourth"
+	case 5:
+		return "fifth"
+	}
+	return fmt.Sprintf("%dth", n)
 }
