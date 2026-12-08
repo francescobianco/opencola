@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"github.com/francescobianco/opencola/llmq"
 	"os"
 
 	"github.com/francescobianco/opencola/agent"
@@ -28,6 +29,7 @@ func runOCPMode(detect, resume bool) error {
 		var main provider.Provider
 		main, local, ctxSize := openProvider(setup.active)
 		baseURL := normalizeProviderBaseURL(setup.active.Provider, setup.active.BaseURL)
+		main, gate := joinQueue(main, baseURL, local, "ocp", "")
 		ag.SetProvider(main)
 		if local {
 			persist.prepare(main, baseURL)
@@ -37,6 +39,9 @@ func runOCPMode(detect, resume bool) error {
 			if w, err := transcript.Open(cwd, "ocp", "", map[string]any{"version": version, "provider": main.Name(), "model": main.ModelName(), "base_url": baseURL, "ctx": ctxSize}); err == nil {
 				cfg.Transcript = w
 				defer w.Close(nil)
+				if gate != nil {
+					gate.OnDone = func(tk llmq.Ticket, err error) { w.Event("engine_call", engineCallFields(tk, err)) }
+				}
 			}
 		}
 		cfg.Engine = ocp.Engine{

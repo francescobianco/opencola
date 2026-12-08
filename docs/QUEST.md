@@ -218,12 +218,18 @@ a machine-wide queue for its engine, under `~/.config/opencola/queue/`. As
 many calls run at once as the engine has slots (`total_slots` from `/props`);
 the others wait.
 
-- **Priorities.** Operator chat first, then oracles and decisions, then
+- **Priorities.** Interactive sessions and operator chat first, then oracles and decisions, then
   inference (notes), then task steps. At equal priority, calls run in
   arrival order, so quests on the same engine take turns step by step.
 - **Robust.** Slots are held with `flock`, so a crashed quest frees its slot
   at once; tickets of dead processes are discarded.
 - **Visible.** Each ticket carries its live progress, which the panel shows.
+- **Sessions too.** Interactive TUI sessions and OCP sessions on a local
+  engine join the same queue. A TUI call has the highest priority (a person
+  is waiting) and, when it has to wait, the TUI says so: its position and
+  what is running now (`waiting for the model: position 1 in the queue,
+  running now: prolog-llm (task)`). OCP calls keep their lanes. Their
+  transcripts record each call's queue time (`engine_call`, `queued_s`).
 
 Start as many quests as you like on one engine: they coordinate on their
 own. With `-np 1`, taking turns step by step costs prefill when the engine

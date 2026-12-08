@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"github.com/francescobianco/opencola/llmq"
 	"os"
 	"strings"
 	"time"
@@ -43,6 +44,20 @@ func (t *TUI) connect(p *config.ProviderConfig) {
 	t.models = nil
 	t.modelsKey = ""
 	t.baseURL = normalizeProviderBaseURL(p.Provider, p.BaseURL)
+	// A person is waiting: TUI calls go before background quests.
+	prov, gate := joinQueue(prov, t.baseURL, local, "tui", "interactive")
+	if gate != nil {
+		gate.OnWait = func(position int, running []string) {
+			msg := fmt.Sprintf("waiting for the model: position %d in the queue", position)
+			if len(running) > 0 {
+				msg += ", running now: " + strings.Join(running, ", ")
+			}
+			t.renderEventLog(msg)
+		}
+		gate.OnDone = func(tk llmq.Ticket, err error) {
+			t.transcript.Event("engine_call", engineCallFields(tk, err))
+		}
+	}
 	t.ag.SetProvider(prov)
 	if t.persist != nil && local {
 		t.persist.prepare(prov, t.baseURL)

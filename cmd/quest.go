@@ -277,17 +277,7 @@ func runQuest(workspace string, opts questOptions) error {
 	if gate, err := llmq.New(engine, baseURL, slots, q.Name, workspace); err != nil {
 		fmt.Printf("shared queue unavailable: %v\n", err)
 	} else {
-		gate.OnDone = func(t llmq.Ticket, err error) {
-			fields := map[string]any{
-				"lane": t.Lane, "queued_s": secondsBetween(t.Queued, t.Started), "run_s": secondsBetween(t.Started, time.Now()),
-				"ttft_s": secondsBetween(t.Started, t.FirstToken), "prompt_tokens": t.PromptTotal, "cached_tokens": t.PromptCached,
-				"generated": t.Generated, "slot": t.Slot,
-			}
-			if err != nil {
-				fields["error"] = err.Error()
-			}
-			rec.Event("engine_call", fields)
-		}
+		gate.OnDone = func(t llmq.Ticket, err error) { rec.Event("engine_call", engineCallFields(t, err)) }
 		main = gate
 		fmt.Printf("queue: %d slot(s), shared with the other quests on this engine\n", slots)
 	}
@@ -405,4 +395,18 @@ func secondsBetween(a, b time.Time) float64 {
 		return 0
 	}
 	return float64(b.Sub(a).Milliseconds()) / 1000
+}
+
+// engineCallFields describes a finished call of the shared queue for a
+// transcript.
+func engineCallFields(t llmq.Ticket, err error) map[string]any {
+	fields := map[string]any{
+		"lane": t.Lane, "owner": t.Owner, "queued_s": secondsBetween(t.Queued, t.Started), "run_s": secondsBetween(t.Started, time.Now()),
+		"ttft_s": secondsBetween(t.Started, t.FirstToken), "prompt_tokens": t.PromptTotal, "cached_tokens": t.PromptCached,
+		"generated": t.Generated, "slot": t.Slot,
+	}
+	if err != nil {
+		fields["error"] = err.Error()
+	}
+	return fields
 }

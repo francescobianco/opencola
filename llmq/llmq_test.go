@@ -2,6 +2,7 @@ package llmq
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -114,5 +115,59 @@ func TestCancelWhileQueued(t *testing.T) {
 	defer cancel()
 	if _, err := g.Chat(ctx, []provider.Message{{Role: "user", Content: "y"}}, nil, provider.StreamHandler{}); err == nil {
 		t.Fatal("queued call not cancelled")
+	}
+}
+
+type slotModel struct {
+	slowModel
+	saved string
+	pin   int
+}
+
+func (m *slotModel) SlotSave(_ context.Context, slot int, f string) error    { m.saved = f; return nil }
+func (m *slotModel) SlotRestore(_ context.Context, slot int, f string) error { return nil }
+func (m *slotModel) PinSlot(slot int)                                        { m.pin = slot }
+
+func TestInteractiveGoesFirstAndWaitIsReported(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := &slotModel{slowModel: slowModel{delay: 300 * time.Millisecond}, pin: -1}
+	quest, _ := New(m, "http://e/v1", 1, "prolog-llm", "/q")
+	tui, _ := New(m, "http://e/v1", 1, "tui", "/w")
+	tui.DefaultLane = "interactive"
+	var waits []string
+	var mu sync.Mutex
+	tui.OnWait = func(pos int, running []string) {
+		mu.Lock()
+		waits = append(waits, fmt.Sprint(pos, running))
+		mu.Unlock()
+	}
+	ask := func(g *Gate, text string) {
+		g.Chat(context.Background(), []provider.Message{{Role: "user", Content: text}}, nil, provider.StreamHandler{})
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); ask(quest, "q1") }()
+	time.Sleep(50 * time.Millisecond)
+	wg.Add(2)
+	go func() { defer wg.Done(); ask(quest, "q2") }()
+	time.Sleep(30 * time.Millisecond)
+	go func() { defer wg.Done(); ask(tui, "you") }()
+	wg.Wait()
+	if got := m.order; len(got) != 3 || got[1] != "you" {
+		t.Fatalf("order %v: the interactive call should overtake the queued task", got)
+	}
+	if len(waits) == 0 || waits[0] != "1 [prolog-llm (task)]" {
+		t.Fatalf("waits %v", waits)
+	}
+	// Slot persistence passes through the gate.
+	var p provider.Provider = tui
+	store, ok := p.(provider.SlotStore)
+	if !ok {
+		t.Fatal("gate does not forward slot persistence")
+	}
+	store.SlotSave(context.Background(), 0, "f.bin")
+	store.PinSlot(0)
+	if m.saved != "f.bin" || m.pin != 0 {
+		t.Fatalf("slot calls not forwarded: %+v", m)
 	}
 }

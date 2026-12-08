@@ -84,7 +84,7 @@ cycle. Three transcripts: cycle 3 (twice, interrupted once), cycle 4, cycle
 
 ---
 
-## 2026-12-08: phase 4, targeted reads (H7 pending)
+## 2026-12-08: phase 4, targeted reads (H7 confirmed)
 
 **Change.** New tool set (`tools.Default()`): `read_file` with outline,
 ranges and symbols; file-state tracking; `search`; `edit_file`; clipped
@@ -96,9 +96,29 @@ ranges and symbols; file-state tracking; `search`; `edit_file`; clipped
 | whole file | 8100 | 76 s | 9.6 min |
 | outline, then `symbol: parseArgs` | 530 + 335 | 8 s | 62 s |
 
-**H7, to run** (`tests/tools/ocp_h7.py OLD NEW`): the same question to the
-binary before and after phase 4; expect fewer new prompt tokens and about
-an order of magnitude less time, at the cost of possibly one more step.
+**H7, confirmed** (`tests/tools/ocp_h7.py OLD NEW`, local server,
+qwen4-35b-a3b-yoga, `-np 1`, ctx 65536): the same question ("what does
+parseArgs in cmd/cli.go do?") to the binary before and after phase 4.
+
+| binary | calls | reads | new prompt tokens | generated | wall |
+|---|---|---|---|---|---|
+| before | 2 | whole file, 28.6 KB | 10342 | 102 | 90.6 s |
+| **after** | 3 | outline 1.9 KB + `parseArgs` 1.2 KB | **3043** | 151 | **35.9 s** |
+
+-70% new tokens, -60% wall time, at the cost of one more step. The gain is
+smaller than the 10x of the prefill alone: the per-call overhead (decode,
+system prompt) stays. Both answers are correct. Major page faults of
+llama-server stayed at 66, so no paging of the mapped model during the
+run (yoga-ai's check: compare `majflt`, field 12 of
+`/proc/<pid>/stat`, before and after).
+
+Note from yoga-ai on earlier prefill measurements: under the "balanced"
+power profile the GPU drops from 2250 to about 1700 MHz after 15 s of load,
+so a long prefill runs mostly throttled, and one repeated right away is
+10-15% slower. With little free RAM the mapped model can also page. Both
+lower absolute numbers. The new kernel does work after a `--cache-ram`
+restore (n_past > 0): yoga-ai's A/B shows 86.1 s → 70.0 s on 8684 new
+tokens.
 
 ---
 

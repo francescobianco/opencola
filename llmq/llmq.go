@@ -33,7 +33,8 @@ import (
 // order, so several quests take turns.
 var ticketSeq atomic.Int64 // ticket names are unique per process
 
-var priority = map[string]int{"chat": 3, "oracle": 2, "decide": 2, "predict": 2, "infer": 1, "task": 0}
+// "interactive" is a person waiting at a terminal (TUI sessions).
+var priority = map[string]int{"interactive": 3, "chat": 3, "oracle": 2, "decide": 2, "predict": 2, "infer": 1, "task": 0}
 
 // Ticket is one model call, waiting or running, with its live progress.
 type Ticket struct {
@@ -95,6 +96,12 @@ type Gate struct {
 
 	// OnDone, when set, receives every finished call (for transcripts).
 	OnDone func(t Ticket, err error)
+	// OnWait, when set, is told when a call has to wait: its position among
+	// the waiting calls and the owners of the calls running now.
+	OnWait func(position int, running []string)
+	// DefaultLane is the lane of calls whose context has none ("task" when
+	// empty).
+	DefaultLane string
 }
 
 // New returns a gate over p for the engine at baseURL with the given number
@@ -145,6 +152,9 @@ func (c *call) write() {
 func (g *Gate) acquire(ctx context.Context) (*call, error) {
 	lane := provider.LaneFrom(ctx)
 	if lane == "" {
+		lane = g.DefaultLane
+	}
+	if lane == "" {
 		lane = "task"
 	}
 	seq := ticketSeq.Add(1)
@@ -174,6 +184,9 @@ func (g *Gate) acquire(ctx context.Context) (*call, error) {
 					return c, nil
 				}
 			}
+		}
+		if c.t.Position != waiting+1 && g.OnWait != nil {
+			g.OnWait(waiting+1, g.runningOwners())
 		}
 		if c.t.Position != waiting+1 || time.Since(lastWrite) > time.Second {
 			c.update(func(t *Ticket) { t.Position = waiting + 1 })
@@ -207,6 +220,17 @@ func (g *Gate) position(c *call) (ahead, waiting int) {
 		}
 	}
 	return ahead, waiting
+}
+
+func (g *Gate) runningOwners() []string {
+	var out []string
+	for _, t := range readTickets(g.dir, false) {
+		if t.Phase != "queued" {
+			out = append(out, t.Owner+" ("+t.Lane+")")
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // heartbeat rewrites the ticket every second while the call runs.
@@ -341,6 +365,28 @@ func (g *Gate) Tokenize(ctx context.Context, text string) (int, error) {
 func (g *Gate) SetSampling(temp *float64, thinking bool) {
 	if t, ok := g.inner.(provider.Tunable); ok {
 		t.SetSampling(temp, thinking)
+	}
+}
+
+// Slot persistence (llama.cpp) passes through: these are not model calls.
+
+func (g *Gate) SlotSave(ctx context.Context, slot int, filename string) error {
+	if s, ok := g.inner.(provider.SlotStore); ok {
+		return s.SlotSave(ctx, slot, filename)
+	}
+	return errors.New("slot save not supported")
+}
+
+func (g *Gate) SlotRestore(ctx context.Context, slot int, filename string) error {
+	if s, ok := g.inner.(provider.SlotStore); ok {
+		return s.SlotRestore(ctx, slot, filename)
+	}
+	return errors.New("slot restore not supported")
+}
+
+func (g *Gate) PinSlot(slot int) {
+	if s, ok := g.inner.(provider.SlotStore); ok {
+		s.PinSlot(slot)
 	}
 }
 
