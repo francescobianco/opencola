@@ -130,7 +130,7 @@ sleep 0.4
 s=$(screen)
 ! has "$s" "slow before clear" && has "$(status_line)" "writing" && [ "$(tail -3 <<<"$s" | head -1)" = ">" ]
 check "cleared at once; the run and the panel go on" $? "$(tail -6 <<<"$s")"
-has "$(history)" "you said\|slow before clear" || has "$(history)" "user slow before clear"
+has "$(history)" "user slow before clear"
 check "what was on the screen is still in the scrollback" $? "$(history | tail -12)"
 sleep 7
 has "$(screen)" "watched" && ! has "$(screen)" "user /clear"
