@@ -7,6 +7,67 @@ given machine, model and engine configuration.
 
 ---
 
+## 2026-12-08: first audit of the Mac quest (cycles 3 to 5)
+
+**Setup.** Mac, Intel i7-6700HQ, CPU-only llama.cpp, qwen4-35b-a3b
+IQ2_XXS, `--parallel 1`, no `--cache-ram`. Quest `prolog-llm`, 12 steps per
+cycle. Three transcripts: cycle 3 (twice, interrupted once), cycle 4, cycle
+5. Measured: prefill 20 to 26 tok/s, decode 5.5 to 6.5 tok/s.
+
+| | All (43 calls) | Cycle 5 only |
+|---|---|---|
+| model time | 2038 s | 671 s |
+| prefill | 845 s (41%) | 305 s |
+| **decode** | **1159 s (57%)** | 368 s |
+| prompt tokens cached | 90% | 88% |
+| tool time | 5 s | 1 s |
+| queue wait | 0 s | 0 s |
+
+### Findings
+
+1. **H9 confirmed: the environment card stops the probing.** Cycles 3 and 4
+   spent 5 steps on `which swipl gprolog brew`, `command -v brew`, `ls
+   /opt/homebrew/bin` and so on (about 20 s each). Cycle 5, the first with
+   the card: no `which`, one `swipl --version` piggybacked on an `ls`.
+2. **The last-step note saves cycles.** Cycles 3 and 4 used all 12 steps and
+   ended without an answer: about 25 minutes of model time with no report.
+   Cycle 5 got the note, answered at step 12 without tools, and was judged
+   progress (0.95).
+3. **On this machine decode costs more than prefill.** Every step generates
+   100 to 200 tokens even for a short tool call: 15 to 20 s per step before
+   any prefill. Two avoidable patterns: every `exec` starts with `cd
+   /Users/francesco/Develop/_/prolog-llm && ` (about 15 tokens, although
+   commands already run in the workspace), and test programs are retyped
+   inline with `printf ':- consult(...)'` instead of living in a test file.
+4. **A cycle starts with 90 s of prefill, and nothing is cached across
+   cycles.** Step 1 processes about 1900 tokens with 8 cached. The brief is
+   about 1200 tokens: the whole QUEST.md, 1500 characters of notes, 3 recent
+   cycles. The system prompt changes every cycle because its file list
+   changes. Between cycles the oracle and the notes evict the only slot, and
+   without `--cache-ram` the prefix is not restored.
+5. **Bookkeeping costs a fifth of a cycle.** The notes rewrite takes 102 s
+   (1061 prompt tokens, 460 generated); the progress oracle 20 s. A 10-minute
+   cycle spends 2 minutes on its own memory.
+6. **`src/lm.pl` is read at the start of every cycle** (1300 to 1500 tokens,
+   55 to 70 s), and twice within one session. Phase 4 turns the second read
+   into one line. The first read remains: the file is under the 6000-byte
+   outline threshold.
+
+### Hypotheses
+
+- **H10: a stable quest prefix.** Put mission and rules in the system prompt
+  and the file list at the end of the brief (or leave it out for quests).
+  Together with `--cache-ram` on the engine, step 1 should drop from about
+  1900 new tokens to the brief's variable part.
+- **H11: cheaper memory.** Ask for the notes in the final answer of the cycle,
+  where the context already holds everything, instead of a separate call
+  that re-reads 1000 tokens. Or cap the rewrite at about 250 tokens.
+- **H12: fewer generated tokens per step.** Tell the model that commands run
+  in the workspace, so it stops writing `cd <workspace> &&`. Encourage test
+  files over inline test programs.
+
+---
+
 ## 2026-12-08: phase 4, targeted reads (H7 pending)
 
 **Change.** New tool set (`tools.Default()`): `read_file` with outline,
