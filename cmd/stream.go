@@ -48,11 +48,12 @@ func (t *TUI) connect(p *config.ProviderConfig) {
 	prov, gate := joinQueue(prov, t.baseURL, local, "tui", "interactive")
 	if gate != nil {
 		gate.OnWait = func(position int, running []string) {
-			msg := fmt.Sprintf("waiting for the model: position %d in the queue", position)
+			msg := fmt.Sprintf("waiting for the model: #%d in the shared queue", position)
 			if len(running) > 0 {
 				msg += ", running now: " + strings.Join(running, ", ")
 			}
-			t.renderEventLog(msg)
+			t.setPhase(fmt.Sprintf("queued #%d", position))
+			t.event("queue", msg)
 		}
 		gate.OnDone = func(tk llmq.Ticket, err error) {
 			t.transcript.Event("engine_call", engineCallFields(tk, err))
@@ -70,8 +71,6 @@ func (t *TUI) connect(p *config.ProviderConfig) {
 // resume puts back this directory's last conversation and, when possible,
 // the engine cache saved with it.
 func (t *TUI) resume() {
-	// Messages go above the prompt, which then moves to the bottom line.
-	defer t.input.SetPromptRow(t.contentBottomRow())
 	prov := t.ag.Provider()
 	if prov == nil {
 		t.renderEventLog("cannot resume: no model connected")
@@ -123,7 +122,7 @@ func (t *TUI) connectLocal(p *config.ProviderConfig) {
 	models, err := prov.ListModels(ctx)
 	cancel()
 	if err != nil {
-		fmt.Printf("Cannot reach %s at %s: %v\n", p.Name, p.BaseURL, err)
+		t.say(fmt.Sprintf("Cannot reach %s at %s: %v", p.Name, p.BaseURL, err))
 		return
 	}
 	if len(models) > 0 {
@@ -135,7 +134,7 @@ func (t *TUI) connectLocal(p *config.ProviderConfig) {
 	t.envCfg.Model = ""
 	_ = t.envCfg.Save(t.envPath)
 
-	fmt.Printf("Connected to %s at %s, model %s\n", p.Name, p.BaseURL, t.ag.ModelName())
+	t.say(fmt.Sprintf("Connected to %s at %s, model %s", p.Name, p.BaseURL, t.ag.ModelName()))
 	t.renderStatusBar()
 }
 
@@ -207,11 +206,20 @@ func (t *TUI) streamWrite(delta string, kind int) {
 		t.streamFresh = false
 	}
 	if t.flow == nil {
-		fmt.Printf("\033[%d;1H\033[2K", t.contentBottomRow())
+		fmt.Printf("\033[%d;1H\033[2K", t.regionBottom)
 		t.flow = newFlow(getTerminalWidth(), 0)
+	} else {
+		t.flowCursorLocked()
 	}
 	fmt.Print(styled(kind, t.flow.Write(delta)))
 	t.streamed = true
+	t.cursorToInputLocked()
+}
+
+// flowCursorLocked puts the cursor where the streamed block goes on: the
+// region's last row, after what is written on it.
+func (t *TUI) flowCursorLocked() {
+	fmt.Printf("\033[%d;%dH", t.regionBottom, min(t.flow.col, getTerminalWidth()-1)+1)
 }
 
 // closeBlockLocked writes what the current block holds back and ends its
@@ -220,11 +228,13 @@ func (t *TUI) closeBlockLocked() {
 	if t.flow == nil {
 		return
 	}
+	t.flowCursorLocked()
 	fmt.Print(styled(t.streamKind, t.flow.Flush()))
 	if t.flow.midLine() {
 		fmt.Print("\033[0m\r\n")
 	}
 	t.flow = nil
+	t.cursorToInputLocked()
 }
 
 // endStreamLine ends the streamed block in progress.
@@ -233,18 +243,6 @@ func (t *TUI) endStreamLine() {
 	defer terminalMu.Unlock()
 	t.closeBlockLocked()
 	t.streamKind = 0
-}
-
-// printBlock prints a whole text (an answer that was not streamed, command
-// output) laid out like streamed text.
-func (t *TUI) printBlock(text string) {
-	t.endStreamLine()
-	terminalMu.Lock()
-	defer terminalMu.Unlock()
-	fmt.Printf("\033[%d;1H\033[2K", t.contentBottomRow())
-	f := newFlow(getTerminalWidth(), 0)
-	out := f.Write(strings.TrimRight(text, "\n")) + f.Flush()
-	fmt.Print(out + "\r\n")
 }
 
 func (t *TUI) recordUsage(u provider.Usage) {

@@ -123,10 +123,12 @@ assert_eq "Status bar initial format" \
     " OpenCola v2.0.0  Provider: none  Model: none  Status: Disconnected" \
 	"$STATUS_LINE"
 
-PROMPT_LINE=$(capture_visible | tail -3 | head -1 | sed 's/[[:space:]]*$//')
-BLANK_LINE=$(capture_visible | tail -2 | head -1 | sed 's/[[:space:]]*$//')
-assert_eq "Initial prompt has blank line before status bar" ">" "$PROMPT_LINE"
-assert_eq "Initial spacer line before status bar is empty" "" "$BLANK_LINE"
+# Continuous layout: the input sits right above the status bar, the line
+# above it is the output's empty current line.
+PROMPT_LINE=$(capture_visible | tail -2 | head -1 | sed 's/[[:space:]]*$//')
+BLANK_LINE=$(capture_visible | tail -3 | head -1 | sed 's/[[:space:]]*$//')
+assert_eq "Initial prompt sits right above the status bar" ">" "$PROMPT_LINE"
+assert_eq "Initial line above the prompt is empty" "" "$BLANK_LINE"
 
 echo ""
 
@@ -194,10 +196,12 @@ VISIBLE=$(full_text)
 assert_not_contains "Clear hides startup banner" "OpenCola the coding agent for models on your machine" "$VISIBLE"
 assert_not_contains "Clear hides credits" "by Francesco Bianco" "$VISIBLE"
 
-PROMPT_LINE=$(capture_visible | tail -3 | head -1 | sed 's/[[:space:]]*$//')
-BLANK_LINE=$(capture_visible | tail -2 | head -1 | sed 's/[[:space:]]*$//')
-assert_eq "Clear prompt has blank line before status bar" ">" "$PROMPT_LINE"
-assert_eq "Clear spacer line before status bar is empty" "" "$BLANK_LINE"
+# Continuous layout: the input sits right above the status bar, the line
+# above it is the output's empty current line.
+PROMPT_LINE=$(capture_visible | tail -2 | head -1 | sed 's/[[:space:]]*$//')
+BLANK_LINE=$(capture_visible | tail -3 | head -1 | sed 's/[[:space:]]*$//')
+assert_eq "Clear prompt sits right above the status bar" ">" "$PROMPT_LINE"
+assert_eq "Clear line above the prompt is empty" "" "$BLANK_LINE"
 
 STATUS_LINE=$(last_line_clean)
 assert_eq "Status bar after clear" \

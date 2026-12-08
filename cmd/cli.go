@@ -6,7 +6,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/francescobianco/opencola/agent"
@@ -226,20 +225,32 @@ type TUI struct {
 	streamed    bool           // the current run has printed model output
 	flow        *flow          // layout of the streamed block in progress, nil between blocks
 	modelReady  chan struct{}  // closed when the engine's model list has been read
-	reading     atomic.Bool    // the prompt is waiting for a line
-	queued      string         // message entered during the run, sent after it (under spinnerMu)
-	stoppable   bool           // a run is in progress: Esc stops it (under spinnerMu)
-	streamKind  int            // 0 none, 1 reasoning, 2 content
-	streamFresh bool           // drop leading newlines of the next output block
-	persist     *persister     // conversation and engine cache of this project
-	baseURL     string         // endpoint of the active provider
-	sessPrompt  int            // prompt tokens this session
-	sessCached  int            // of which reused from the engine cache
-	runCalls    int            // model calls in the current run
-	runTokens   int            // tokens generated in the current run
-	spinning    bool
-	spinnerMu   sync.Mutex
-	spinnerDone chan struct{}
+
+	// The continuous TUI (tui.go).
+	regionBottom int                // last row of the output region
+	queueMu      sync.Mutex         // guards queue, runCancel, keyTaker
+	queue        []string           // lines waiting for the runner
+	runCancel    context.CancelFunc // stops the run in progress
+	keyTaker     chan rune          // a command reading keys itself
+	wake         chan struct{}
+	quit         chan struct{}
+	quitOnce     sync.Once
+	lastCtrlC    time.Time
+	phase        string     // what the run is doing (under spinnerMu)
+	phaseAt      time.Time  // since when
+	phaseTokens  int        // tokens streamed in this phase
+	engineNote   string     // other processes on the engine (under spinnerMu)
+	streamKind   int        // 0 none, 1 reasoning, 2 content
+	streamFresh  bool       // drop leading newlines of the next output block
+	persist      *persister // conversation and engine cache of this project
+	baseURL      string     // endpoint of the active provider
+	sessPrompt   int        // prompt tokens this session
+	sessCached   int        // of which reused from the engine cache
+	runCalls     int        // model calls in the current run
+	runTokens    int        // tokens generated in the current run
+	spinning     bool
+	spinnerMu    sync.Mutex
+	spinnerDone  chan struct{}
 }
 
 // endpointSetup is the configuration loaded at startup and the endpoint
@@ -299,147 +310,6 @@ func defaultTools() []tools.Tool {
 	return tools.Default()
 }
 
-func runAgentMode(initialPrompt string, detect, resume bool) error {
-	fmt.Print("\033[2J\033[H")
-
-	setup := resolveEndpoint(detect)
-	ag := agent.New(nil, defaultTools())
-	// The system prompt (environment card, project files) is computed in the
-	// background and set at the first prompt: startup stays instant.
-	go systemPrompt()
-
-	tui := &TUI{
-		ag:          ag,
-		cfg:         setup.cfg,
-		cfgPath:     setup.cfgPath,
-		envCfg:      setup.envCfg,
-		envPath:     setup.envPath,
-		ctx:         context.Background(),
-		input:       NewInputReader(),
-		spinning:    false,
-		spinnerDone: make(chan struct{}),
-	}
-
-	tui.persist = newPersister()
-	if setup.active != nil {
-		tui.connect(setup.active)
-	}
-
-	tui.input.LoadHistory(config.DefaultHistoryPath())
-	defer tui.input.SaveHistory(config.DefaultHistoryPath())
-
-	tui.renderInitialLayout(true)
-	if resume {
-		tui.resume()
-	}
-	tui.startSpinner()
-	defer tui.stopSpinner()
-	keys() // the only reader of the terminal, from now on
-	go tui.watchResize()
-
-	pending := strings.TrimSpace(initialPrompt)
-	for {
-		tui.renderPrompt()
-		tui.refreshInputModelOptions()
-		var line string
-		if pending != "" {
-			line, pending = pending, ""
-			fmt.Println(line)
-		} else {
-			var err error
-			tui.reading.Store(true)
-			line, err = tui.input.ReadLine()
-			tui.reading.Store(false)
-			if err != nil {
-				tui.printGoodbye()
-				break
-			}
-		}
-		tui.input.SetPromptRow(tui.contentBottomRow())
-
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-
-		if tui.input.IsVimQuit(line) {
-			tui.printGoodbye()
-			break
-		}
-
-		if strings.ToLower(line) == "quit" || strings.ToLower(line) == "exit" {
-			tui.printGoodbye()
-			break
-		}
-
-		if strings.HasPrefix(line, "/") {
-			if tui.handleCommand(line) {
-				tui.printGoodbye()
-				break
-			}
-			tui.renderStatusBar()
-			continue
-		}
-
-		if strings.ToLower(line) == "clear" {
-			tui.renderInitialLayout(false)
-			continue
-		}
-
-		tui.enableSpinner()
-		tui.beginRun()
-		started := time.Now()
-		if len(tui.ag.Messages()) == 0 {
-			tui.ag.SetSystemPrompt(systemPrompt())
-		}
-		rec := tui.transcriptWriter()
-		tui.waitForModel()
-		runCtx, cancelRun := context.WithCancel(tui.ctx)
-		stopWatch := tui.watchKeys(cancelRun)
-		output, err := tui.ag.RunWithHooks(runCtx, line, rec.Hooks(line, agent.RunHooks{
-			OnLog:       tui.renderEventLog,
-			OnContent:   func(d string) { tui.streamWrite(d, 2) },
-			OnReasoning: func(d string) { tui.streamWrite(d, 1) },
-			OnUsage:     tui.recordUsage,
-		}))
-		interrupted := runCtx.Err() != nil
-		cancelRun()
-		typed, queued := stopWatch()
-		rec.Event("run_end", map[string]any{"secs": time.Since(started).Seconds(), "error": errText(err), "answer": transcript.Clip(output), "interrupted": interrupted})
-		tui.disableSpinner()
-		tui.endStreamLine()
-		if queued {
-			pending = typed
-		} else {
-			tui.input.Prefill(typed)
-		}
-		switch {
-		case interrupted:
-			tui.renderEventLog(fmt.Sprintf("interrupted after %.1fs", time.Since(started).Seconds()))
-			fmt.Print("\r\n")
-			tui.renderStatusBar()
-			continue
-		case err != nil:
-			tui.renderEventLog("\033[31merror:\033[0m " + err.Error())
-			fmt.Print("\r\n")
-			tui.renderStatusBar()
-			continue
-		}
-
-		if !tui.streamed && output != "" {
-			tui.printBlock(output)
-		}
-		tui.renderEventLog(tui.usageSummary(time.Since(started)))
-		fmt.Print("\r\n")
-		tui.renderStatusBar()
-		tui.saveSession(false)
-	}
-
-	tui.saveEngineCache()
-	tui.transcript.Close(nil)
-	return nil
-}
-
 // transcriptWriter opens the session transcript at the first prompt, when
 // the model is known.
 func (t *TUI) transcriptWriter() *transcript.Writer {
@@ -468,165 +338,19 @@ func errText(err error) string {
 	return err.Error()
 }
 
-func (t *TUI) renderInitialLayout(showBanner bool) {
-	height := getTerminalHeight()
-	width := getTerminalWidth()
-
-	// Clear status bar with spaces to prevent scrollback leak
-	fmt.Printf("\033[%d;1H", height)
-	fmt.Print("\033[2K")
-	fmt.Print(strings.Repeat(" ", width))
-
-	fmt.Print("\033[2J\033[H")
-	t.reserveStatusLine()
-
-	if showBanner {
-		hint := "type /help for a list of commands"
-		if !t.ag.IsConnected() {
-			hint = "no model endpoint: set OPENAI_BASE_URL in ~/.opencolarc, /help for commands"
-		}
-		var banner []string
-		for _, text := range []string{"OpenCola the coding agent for models on your machine", author, hint} {
-			banner = append(banner, wrapWords(text, width, 0)...)
-		}
-		banner[0] = strings.Replace(banner[0], "OpenCola", "\033[1;97mOpenCola\033[0m", 1)
-		// The banner ends one blank line above the prompt.
-		for i := len(banner) + 2; i < t.initialPromptRow(); i++ {
-			fmt.Print("\r\n")
-		}
-		for _, l := range banner {
-			fmt.Print(l + "\r\n")
-		}
-	}
-
-	t.input.SetPromptRow(t.initialPromptRow())
-	fmt.Printf("\033[%d;1H", t.initialPromptRow())
-	fmt.Print("\033[2K")
-	fmt.Print("> ")
-	fmt.Printf("\033[%d;1H\033[2K", t.contentBottomRow())
-
-	t.renderStatusBar()
-}
-
-func (t *TUI) renderPrompt() {
-	row := t.input.promptRow
-	if row <= 0 {
-		row = t.contentBottomRow()
-		t.input.SetPromptRow(row)
-	}
-	terminalMu.Lock()
-	defer terminalMu.Unlock()
-	t.reserveStatusLine()
-	fmt.Printf("\033[%d;1H\033[2K> ", row)
-}
-
-func (t *TUI) contentBottomRow() int {
-	height := getTerminalHeight()
-	if height < 2 {
-		return 1
-	}
-	return height - 1
-}
-
-func (t *TUI) initialPromptRow() int {
-	row := getTerminalHeight() - 2
-	if row < 1 {
-		return 1
-	}
-	return row
-}
-
-func (t *TUI) reserveStatusLine() {
-	height := getTerminalHeight()
-	if height > 1 {
-		fmt.Printf("\033[1;%dr", height-1)
-	}
-}
-
-func (t *TUI) renderStatusBar() {
-	t.spinnerMu.Lock()
-	spinning := t.spinning
-	frame := ""
-	if spinning {
-		frame = string(spinnerBuffer[:3])
-	}
-	queued, stoppable := t.queued, t.stoppable
-	t.spinnerMu.Unlock()
-
-	status := "Disconnected"
-	provName := "none"
-	modelName := "none"
-
-	if t.ag.IsConnected() {
-		status = "Connected"
-		provName = t.ag.ProviderName()
-		modelName = t.ag.ModelName()
-	}
-
-	width := getTerminalWidth()
-	height := getTerminalHeight()
-
-	// The spinner sits right after the logo, so a narrow terminal truncates
-	// the details, never the sign that the model is working.
-	logo := fmt.Sprintf(" OpenCola v%s ", version)
-	rest := ""
-	if spinning {
-		rest += " " + frame + " "
-		if stoppable {
-			rest += "esc to stop "
-		}
-		if queued != "" {
-			rest += " queued: " + truncateWidth(queued, 24) + " "
-		}
-	}
-	rest += fmt.Sprintf(" Provider: %s  Model: %s  Status: %s ", provName, modelName, status)
-	if t.ag.IsConnected() {
-		rest += t.engineStats()
-	}
-	logo = truncateWidth(logo, width)
-	rest = truncateWidth(rest, width-displayWidth(logo))
-	pad := width - displayWidth(logo) - displayWidth(rest)
-	if pad > 0 {
-		rest += strings.Repeat(" ", pad)
-	}
-
-	terminalMu.Lock()
-	defer terminalMu.Unlock()
-
-	fmt.Print("\033[?25l")
-	fmt.Print("\033[s")
-	fmt.Print("\033[r")
-	fmt.Printf("\033[%d;1H", height)
-	fmt.Print("\033[2K")
-
-	fmt.Printf("\033[1;97m\033[48;2;0;70;180m%s\033[0m", logo)
-	fmt.Printf("\033[48;2;45;55;65m\033[38;2;190;200;210m%s\033[0m", rest)
-	t.reserveStatusLine()
-	fmt.Print("\033[u")
-	fmt.Print("\033[?25h")
-}
-
-// renderEventLog prints a timestamped line; long ones continue under the
-// text, indented past the time.
-func (t *TUI) renderEventLog(message string) {
-	t.endStreamLine()
-	ts := "[" + time.Now().Format("15:04:05") + "] "
-	terminalMu.Lock()
-	fmt.Printf("\033[%d;1H\033[2K", t.contentBottomRow())
-	f := newFlow(getTerminalWidth(), len(ts))
-	fmt.Print(f.Write(ts+message) + f.Flush() + "\r\n")
-	terminalMu.Unlock()
-	t.renderStatusBar()
-}
-
 func (t *TUI) handleCommand(input string) bool {
+	// Commands write into a buffer that is printed into the flow at the end:
+	// the terminal is shared with the input line and the stream.
+	out := &strings.Builder{}
+	defer func() { t.say(out.String()) }()
+
 	parts := strings.Fields(input)
 	cmd := strings.ToLower(parts[0])
 
 	switch cmd {
 	case "/help":
-		fmt.Println("Available commands:")
-		printTable([][2]string{
+		fmt.Fprintln(out, "Available commands:")
+		printTable(out, [][2]string{
 			{"/connect <provider>", "Connect to a provider: " + strings.Join(providerSlugs(), ", ")},
 			{"/connect local <url>", "Connect to an engine on this machine (http or unix:// socket)"},
 			{"/model <slug>", "Select a model"},
@@ -636,21 +360,23 @@ func (t *TUI) handleCommand(input string) bool {
 			{"/status", "Show current status"},
 			{"/exit, /quit, :q", "Exit the program"},
 			{"quit, exit", "Exit the program (no slash)"},
-			{"Esc, Ctrl-C", "While the model answers: stop it"},
-			{"Enter", "While the model answers: send what you typed after it"},
+			{"Esc, Ctrl-C", "Stop the answer in progress (queued messages go on)"},
+			{"Enter", "Send; while the model answers, the message waits in the queue"},
+			{"Ctrl-J", "New line in the message"},
+			{"Ctrl-C twice", "Exit"},
 		})
 
 	case "/connect":
 		if len(parts) < 2 {
-			fmt.Println("Usage: /connect <provider>")
-			fmt.Printf("  providers: %s\n", strings.Join(providerLabels(), ", "))
+			fmt.Fprintln(out, "Usage: /connect <provider>")
+			fmt.Fprintf(out, "  providers: %s\n", strings.Join(providerLabels(), ", "))
 			return false
 		}
 
 		provType := parts[1]
 		if provType == localProviderSlug {
 			if len(parts) < 3 {
-				fmt.Println("Usage: /connect local <base-url>   e.g. http://127.0.0.1:8080/v1 or unix:///run/llama.sock")
+				fmt.Fprintln(out, "Usage: /connect local <base-url>   e.g. http://127.0.0.1:8080/v1 or unix:///run/llama.sock")
 				return false
 			}
 			t.connectLocal(&config.ProviderConfig{Name: localProviderSlug, Provider: localProviderSlug, BaseURL: parts[2]})
@@ -666,20 +392,20 @@ func (t *TUI) handleCommand(input string) bool {
 			return false
 		}
 		if !ok {
-			fmt.Printf("Unknown provider: %s\n", provType)
-			fmt.Printf("Available: %s\n", strings.Join(providerLabels(), ", "))
+			fmt.Fprintf(out, "Unknown provider: %s\n", provType)
+			fmt.Fprintf(out, "Available: %s\n", strings.Join(providerLabels(), ", "))
 			return false
 		}
 
-		apiKey, err := readAPIKey(profile.Label)
+		apiKey, err := t.readAPIKey(profile.Label)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error reading API key: %v\n", err)
+			fmt.Fprintf(out, "Error reading API key: %v\n", err)
 			return false
 		}
 		apiKey = strings.TrimSpace(apiKey)
 
 		if apiKey == "" {
-			fmt.Println("API key is required")
+			fmt.Fprintln(out, "API key is required")
 			return false
 		}
 
@@ -704,59 +430,61 @@ func (t *TUI) handleCommand(input string) bool {
 		t.envCfg.BaseURL = baseURL
 		t.envCfg.Save(t.envPath)
 
-		fmt.Printf("Connected to %s\n", profile.Label)
+		fmt.Fprintf(out, "Connected to %s\n", profile.Label)
 		t.renderStatusBar()
 
 	case "/model", "/models":
 		if !t.ag.IsConnected() {
-			fmt.Println("Not connected to any provider. Use /connect first.")
+			fmt.Fprintln(out, "Not connected to any provider. Use /connect first.")
 			return false
 		}
 
 		if len(parts) >= 2 {
 			selected := parts[1]
 			if label, ok := t.selectModel(selected); ok {
-				fmt.Printf("Selected model: %s (%s)\n", label, selected)
+				fmt.Fprintf(out, "Selected model: %s (%s)\n", label, selected)
 			}
 			return false
 		}
 
 		models, err := t.ag.ListModels(t.ctx)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			fmt.Fprintf(out, "Error: %v\n", err)
 			return false
 		}
 
-		selected := showModelMenu(models)
-		if selected != "" {
-			if label, ok := t.selectModel(selected); ok {
-				fmt.Printf("Selected model: %s (%s)\n", label, selected)
+		fmt.Fprintln(out, "Models (choose one with /model <id>):")
+		for _, m := range models {
+			mark := ""
+			if m.ID == t.ag.ModelName() {
+				mark = "  *"
 			}
+			fmt.Fprintf(out, "  %s%s\n", m.ID, mark)
 		}
 
 	case "/quest", "/quests":
 		cwd, _ := os.Getwd()
-		if err := questList(cwd); err != nil {
-			fmt.Println(err)
+		if err := questListTo(out, cwd); err != nil {
+			fmt.Fprintln(out, err)
 		}
-		fmt.Println("Run a quest in another terminal: opencola quest <name> \"<objective>\"")
+		fmt.Fprintln(out, "Run a quest in another terminal: opencola quest <name> \"<objective>\"")
 
 	case "/reset":
 		t.ag.Reset()
-		fmt.Println("Session reset")
+		fmt.Fprintln(out, "Session reset")
 
 	case "/clear":
 		t.renderInitialLayout(false)
 
 	case "/status":
 		if t.ag.IsConnected() {
-			fmt.Printf("Provider: %s  Model: %s%s\n", t.ag.ProviderName(), t.ag.ModelName(), t.engineStats())
+			fmt.Fprintf(out, "Provider: %s  Model: %s%s\n", t.ag.ProviderName(), t.ag.ModelName(), t.engineStats())
 			if t.sessPrompt > 0 {
-				fmt.Printf("Session: %s prompt tokens, %s from the engine cache (%d%%)\n",
+				fmt.Fprintf(out, "Session: %s prompt tokens, %s from the engine cache (%d%%)\n",
 					formatTokens(t.sessPrompt), formatTokens(t.sessCached), t.sessCached*100/t.sessPrompt)
 			}
 		} else {
-			fmt.Println("Not connected. Start a local engine or use /connect.")
+			fmt.Fprintln(out, "Not connected. Start a local engine or use /connect.")
 		}
 		t.renderStatusBar()
 
@@ -767,7 +495,7 @@ func (t *TUI) handleCommand(input string) bool {
 		return true
 
 	default:
-		fmt.Printf("Unknown command: %s. Type /help for available commands.\n", cmd)
+		fmt.Fprintf(out, "Unknown command: %s. Type /help for available commands.\n", cmd)
 	}
 
 	return false
@@ -827,47 +555,38 @@ func (t *TUI) selectModel(slug string) (string, bool) {
 	return label, true
 }
 
-func readAPIKey(providerName string) (string, error) {
-	terminalMu.Lock()
-	defer terminalMu.Unlock()
-
-	fmt.Printf("Please enter your API key for %s: ", providerName)
-
-	fd := int(os.Stdin.Fd())
-	state, err := term.MakeRaw(fd)
-	if err != nil {
-		fmt.Println()
-		return "", err
-	}
-	defer term.Restore(fd, state)
-
-	var input strings.Builder
-	reader := keys()
-
+// readAPIKey asks for a key without showing it. The editor keeps reading
+// the keyboard and hands the keys over until Enter.
+func (t *TUI) readAPIKey(providerName string) (string, error) {
+	ch := make(chan rune, 256)
+	t.queueMu.Lock()
+	t.keyTaker = ch
+	t.queueMu.Unlock()
+	defer func() {
+		t.queueMu.Lock()
+		t.keyTaker = nil
+		t.queueMu.Unlock()
+	}()
+	t.say(fmt.Sprintf("Enter your API key for %s (not shown), then Enter; Ctrl-C to cancel:", providerName))
+	var input []rune
 	for {
-		ch, _, err := reader.ReadRune()
-		if err != nil {
-			fmt.Println()
-			return input.String(), err
-		}
-
-		switch ch {
-		case '\r', '\n':
-			fmt.Print("\r\n")
-			return input.String(), nil
-		case 3:
-			fmt.Print("\r\n")
+		select {
+		case <-t.quit:
 			return "", fmt.Errorf("interrupt")
-		case 127, '\b':
-			if input.Len() > 0 {
-				value := []rune(input.String())
-				value = value[:len(value)-1]
-				input.Reset()
-				input.WriteString(string(value))
-			}
-		default:
-			if ch >= 32 {
-				input.WriteRune(ch)
+		case c := <-ch:
+			switch c {
+			case '\r', '\n':
+				return string(input), nil
+			case 3:
+				return "", fmt.Errorf("interrupt")
+			case 127, '\b':
+				if len(input) > 0 {
+					input = input[:len(input)-1]
+				}
+			default:
+				if c >= 32 {
+					input = append(input, c)
+				}
 			}
 		}
 	}
@@ -932,11 +651,9 @@ func (t *TUI) disableSpinner() {
 
 func (t *TUI) printGoodbye() {
 	t.stopSpinner()
-	fmt.Print("\033[r")
-	fmt.Print("\033[2J\033[H")
-	fmt.Println()
-	fmt.Println("Goodbye! Thanks for using OpenCola. See you next time!")
-	fmt.Println()
+	terminalMu.Lock()
+	defer terminalMu.Unlock()
+	fmt.Print("\033[r\033[2J\033[H\r\nGoodbye! Thanks for using OpenCola. See you next time!\r\n\r\n")
 }
 
 func showModelMenu(models []provider.ModelInfo) string {

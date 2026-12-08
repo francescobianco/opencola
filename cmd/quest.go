@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strconv"
@@ -331,10 +332,12 @@ func runQuest(workspace string, opts questOptions) error {
 	return err
 }
 
-func questList(workspace string) error {
+func questList(workspace string) error { return questListTo(os.Stdout, workspace) }
+
+func questListTo(w io.Writer, workspace string) error {
 	quests := quest.List(workspace)
 	if len(quests) == 0 {
-		fmt.Println("no quests in this directory. Start one with: opencola quest <name> \"<objective>\"")
+		fmt.Fprintln(w, "no quests in this directory. Start one with: opencola quest <name> \"<objective>\"")
 		return nil
 	}
 	for _, q := range quests {
@@ -343,7 +346,7 @@ func questList(workspace string) error {
 		if st.Running() {
 			state = "running"
 		}
-		fmt.Printf("%-24s %-8s %4d cycles  %s\n", q.Name, state, st.Cycles, compactText(q.Objective, 60))
+		fmt.Fprintf(w, "%-24s %-8s %4d cycles  %s\n", q.Name, state, st.Cycles, compactText(q.Objective, 60))
 	}
 	return nil
 }

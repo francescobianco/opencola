@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -135,9 +136,10 @@ func wrapWords(text string, width, indent int) []string {
 	return strings.Split(f.Write(text)+f.Flush(), "\r\n")
 }
 
-// printTable prints two columns; descriptions too long for the line continue
-// under their column (or under a small indent when the terminal is narrow).
-func printTable(rows [][2]string) {
+// printTable writes two columns; descriptions too long for the line
+// continue under their column (or under a small indent when the terminal is
+// narrow).
+func printTable(w io.Writer, rows [][2]string) {
 	keyW := 0
 	for _, r := range rows {
 		keyW = max(keyW, displayWidth(r[0]))
@@ -146,9 +148,9 @@ func printTable(rows [][2]string) {
 	col := keyW + 4
 	if width-col < 24 {
 		for _, r := range rows {
-			fmt.Print("  " + r[0] + "\r\n")
+			fmt.Fprintln(w, "  "+r[0])
 			for _, l := range wrapWords("      "+r[1], width, 6) {
-				fmt.Print(l + "\r\n")
+				fmt.Fprintln(w, l)
 			}
 		}
 		return
@@ -156,7 +158,7 @@ func printTable(rows [][2]string) {
 	for _, r := range rows {
 		line := "  " + r[0] + strings.Repeat(" ", col-2-displayWidth(r[0])) + r[1]
 		for _, l := range wrapWords(line, width, col) {
-			fmt.Print(l + "\r\n")
+			fmt.Fprintln(w, l)
 		}
 	}
 }

@@ -15,7 +15,8 @@ FAIL=0
 cleanup() {
     tmux kill-session -t "$T" 2>/dev/null
     kill "$FAKE" 2>/dev/null
-    rm -rf "$H"
+    sleep 0.3
+    rm -rf "$H" 2>/dev/null
 }
 trap cleanup EXIT INT
 
@@ -45,14 +46,13 @@ sleep 2
 tmux send-keys -t "$T" -l "typed during the run"
 sleep 6
 out=$(history)
-answer=$(sed -n '/querying model/,/done in/p' <<<"$out" | sed '1d;$d' | tr '\n' ' ' | sed 's/ *$//')
+answer=$(sed -n '/ task   /,/ done   /p' <<<"$out" | sed '1d;$d' | tr '\n' ' ' | sed 's/ *$//')
 [ "$answer" = "This answer arrives slowly, one word at a time, so the screen can be watched mid-stream." ]
 check "answer intact, broken only between words" $? "'$answer'"
-! has "$(sed -n '/querying model/,/done in/p' <<<"$out")" "typed during"
-check "keys typed during the run are not echoed into the answer" $? "$(sed -n '/querying model/,/done in/p' <<<"$out")"
+! has "$(sed -n '/ task   /,/ done   /p' <<<"$out")" "typed during"
+check "keys typed during the run are not echoed into the answer" $? "$(sed -n '/ task   /,/ done   /p' <<<"$out")"
 has "$(screen | tail -2 | head -1)" "> typed during the run"
-check "what was typed waits in the next prompt" $? "$(screen | tail -2 | head -1)"
-tmux send-keys -t "$T" C-u
+check "the input line stays live during the run" $? "$(screen | tail -2 | head -1)"
 for i in $(seq 1 21); do tmux send-keys -t "$T" BSpace; done
 
 echo "[3] Esc and Ctrl-C stop a run, the session goes on"
@@ -73,26 +73,31 @@ has "$(screen)" "Hello! I am a fake model"; check "the next prompt works" $? "$(
 echo "[4] errors, tools, reasoning"
 prompt "error please"
 sleep 1.5
-has "$(screen)" "error: chat"; check "server error shown in the flow" $? "$(screen | tail -4)"
+has "$(screen)" "error  chat: chat completion: HTTP 500"; check "server error shown in the flow" $? "$(screen | tail -4)"
 prompt "use the tool"
 sleep 2
-has "$(screen)" "running tool: exec" && has "$(screen)" "tool-line-1 and tool-line-2"
+has "$(screen)" "tool   exec  echo tool-line-1" && has "$(screen)" "↳ 2 lines" && has "$(screen)" "tool-line-1 and tool-line-2"
 check "tool call then answer" $? "$(screen | tail -8)"
 prompt "think first"
 sleep 2
 tmux capture-pane -t "$T" -p -e | grep -q $'\e\[2mThe user wants'
 check "reasoning is dimmed" $? "no dim escape before the reasoning"
 
-echo "[5] Enter during a run queues the message"
+echo "[5] messages sent during a run wait in a queue"
 prompt "slow queue test"
 sleep 1.5
-tmux send-keys -t "$T" -l "hello queued"
-tmux send-keys -t "$T" Enter
+prompt "hello queued"
+prompt "think queued"
 sleep 0.4
-has "$(status_line)" "queued: hello queued"; check "status bar shows the queued message" $? "$(status_line)"
-sleep 7
-has "$(screen)" "> hello queued" && [ "$(screen | grep -c 'Hello! I am a fake model')" -ge 1 ]
-check "queued message sent after the run" $? "$(screen | tail -6)"
+q=$(screen | tail -4 | head -2)
+has "$q" "queued: hello queued" && has "$q" "queued: think queued"
+check "queued messages shown above the input" $? "$q"
+has "$(status_line)" "2 queued"; check "status bar counts the queue" $? "$(status_line)"
+has "$(status_line)" "writing"; check "status bar shows the phase" $? "$(status_line)"
+sleep 8
+s=$(screen)
+has "$s" "you    hello queued" && has "$s" "you    think queued" && has "$s" "two paragraphs" && ! has "$(screen | tail -4)" "queued:"
+check "queued messages run in order, the queue empties" $? "$(screen | tail -8)"
 
 echo "[6] resize during a long answer"
 prompt "long answer"

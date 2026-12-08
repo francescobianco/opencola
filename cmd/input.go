@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/francescobianco/opencola/provider"
 	"golang.org/x/term"
@@ -53,6 +54,15 @@ type InputReader struct {
 	modelMenuMaxRows  int
 	abortOnCtrlO      bool
 	initial           string // typed ahead during a run: the next line starts with it
+
+	// For the continuous TUI, where the line is edited while the stream is
+	// written above it.
+	mu        sync.Mutex   // held while a key is handled
+	redraw    func()       // when set, renderLine asks the owner to lay the screen out
+	onEscape  func()       // a lone Esc (no menu open)
+	say       func(string) // informational output (completion matches)
+	cursorRow int          // where the cursor was left by the last render
+	cursorCol int
 }
 
 // Prefill makes the next line start with text (keys typed while the model
@@ -155,6 +165,7 @@ func (r *InputReader) ReadLine() (string, error) {
 // newline it wants to echo. When the caller sets abortOnCtrlO, pressing
 // Ctrl-o returns errPromptAbort instead of a line.
 func (r *InputReader) ReadLineWith(reader runeReader) (string, error) {
+	r.mu.Lock()
 	r.buffer = []rune(r.initial)
 	r.initial = ""
 	r.cursorPos = len(r.buffer)
@@ -163,16 +174,19 @@ func (r *InputReader) ReadLineWith(reader runeReader) (string, error) {
 	r.modelMenuOffset = 0
 
 	r.renderLine()
+	r.mu.Unlock()
 
 	for {
 		b, _, err := reader.ReadRune()
 		if err != nil {
 			return string(r.buffer), err
 		}
+		r.mu.Lock()
 
 		switch b {
 		case 0x0f: // Ctrl-o
 			if r.abortOnCtrlO {
+				r.mu.Unlock()
 				return "", errPromptAbort
 			}
 
@@ -185,12 +199,16 @@ func (r *InputReader) ReadLineWith(reader runeReader) (string, error) {
 				r.history = append(r.history, line)
 			}
 			r.historyIndex = len(r.history)
+			r.buffer, r.cursorPos = r.buffer[:0], 0
+			r.mu.Unlock()
 			return line, nil
 
 		case '\n':
 			r.insertRune('\n')
 
 		case 3:
+			r.buffer, r.cursorPos = r.buffer[:0], 0
+			r.mu.Unlock()
 			return "", errInterrupt
 
 		case 127, '\b':
@@ -216,10 +234,12 @@ func (r *InputReader) ReadLineWith(reader runeReader) (string, error) {
 
 		case 27:
 			b2, ok := nextAfterEscape(reader)
-			if !ok { // a lone Esc closes the model menu
+			if !ok { // a lone Esc closes the model menu, or goes to the owner
 				if r.modelMenuActive {
 					r.modelMenuActive = false
 					r.renderLine()
+				} else if r.onEscape != nil {
+					r.onEscape()
 				}
 				break
 			}
@@ -319,6 +339,7 @@ func (r *InputReader) ReadLineWith(reader runeReader) (string, error) {
 				r.insertRune(b)
 			}
 		}
+		r.mu.Unlock()
 	}
 }
 
@@ -473,11 +494,7 @@ func (r *InputReader) autocomplete() {
 		if len(matches) == 1 {
 			r.setBuffer(matches[0] + " ")
 		} else if len(matches) > 1 {
-			fmt.Println()
-			for _, m := range matches {
-				fmt.Printf("  %s\n", m)
-			}
-			r.renderLine()
+			r.showMatches(matches)
 		}
 		return
 	}
@@ -497,12 +514,32 @@ func (r *InputReader) autocomplete() {
 	if len(matches) == 1 {
 		r.setBuffer(matches[0] + " ")
 	} else if len(matches) > 1 {
-		fmt.Println()
-		for _, m := range matches {
-			fmt.Printf("  %s\n", m)
-		}
-		r.renderLine()
+		r.showMatches(matches)
 	}
+}
+
+func (r *InputReader) showMatches(matches []string) {
+	if r.say != nil {
+		r.say("  " + strings.Join(matches, "  "))
+		return
+	}
+	fmt.Println()
+	for _, m := range matches {
+		fmt.Printf("  %s\n", m)
+	}
+	r.renderLine()
+}
+
+// rowsNeeded is how many rows the line and its menu take at this width.
+func (r *InputReader) rowsNeeded(termWidth int) int {
+	rows := 0
+	for _, line := range strings.Split(string(r.buffer), "\n") {
+		rows += r.visualRowsForLine(len([]rune(line)), termWidth)
+	}
+	if r.modelMenuActive {
+		rows += r.modelMenuVisibleRows()
+	}
+	return rows
 }
 
 func (r *InputReader) visualRowsForLine(textLen, termWidth int) int {
@@ -521,6 +558,10 @@ func (r *InputReader) visualRowsForLine(textLen, termWidth int) int {
 }
 
 func (r *InputReader) renderLine() {
+	if r.redraw != nil {
+		r.redraw()
+		return
+	}
 	terminalMu.Lock()
 	defer terminalMu.Unlock()
 	r.renderLineLocked()
@@ -633,6 +674,7 @@ func (r *InputReader) renderLineLocked() {
 
 	cursorRow, cursorCol := r.cursorPosition(lines, firstLine, drawStartRow, termWidth)
 	fmt.Printf("\033[%d;%dH", cursorRow, cursorCol)
+	r.cursorRow, r.cursorCol = cursorRow, cursorCol
 	r.renderedRows = totalVisualRows
 	r.renderedModelRows = menuRows
 }
