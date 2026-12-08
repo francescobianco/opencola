@@ -357,7 +357,7 @@ func (t *TUI) handleCommand(input string) bool {
 			{"/model <slug>", "Select a model"},
 			{"/models", "Open model selector"},
 			{"/reset", "Reset conversation"},
-			{"/clear, clear", "Clear the screen and its scrollback, also during an answer"},
+			{"/clear, clear", "Clear the screen (scroll up to see it again), also during an answer"},
 			{"/status", "Show current status"},
 			{"/exit, /quit, :q", "Exit the program"},
 			{"quit, exit", "Exit the program (no slash)"},

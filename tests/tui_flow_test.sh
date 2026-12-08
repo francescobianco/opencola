@@ -122,7 +122,7 @@ check "nothing of the answer lost" $? "$(screen | tail -6)"
 long=$(history | awk 'length > 60' | grep -v 'OpenCola v2.0.0' | sed -n '/word0/,$p')
 [ -z "$long" ]; check "lines laid out in the new width" $? "$long"
 
-echo "[7] /clear empties the screen and the scrollback, also during an answer"
+echo "[7] /clear empties the screen, the scrollback keeps it, also during an answer"
 prompt "slow before clear"
 sleep 1.5
 prompt "/clear"
@@ -130,6 +130,8 @@ sleep 0.4
 s=$(screen)
 ! has "$s" "slow before clear" && has "$(status_line)" "writing" && [ "$(tail -3 <<<"$s" | head -1)" = ">" ]
 check "cleared at once; the run and the panel go on" $? "$(tail -6 <<<"$s")"
+has "$(history)" "you said\|slow before clear" || has "$(history)" "user slow before clear"
+check "what was on the screen is still in the scrollback" $? "$(history | tail -12)"
 sleep 7
 has "$(screen)" "watched" && ! has "$(screen)" "user /clear"
 check "the answer goes on after the clear, no echo of /clear" $? "$(screen | tail -6)"

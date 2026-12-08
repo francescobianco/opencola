@@ -157,17 +157,25 @@ func (t *TUI) renderInitialLayout(showBanner bool) {
 	t.fullRepaintLocked()
 }
 
-// clearScreen empties the output area and the terminal's scrollback, as
-// clear does in a Unix shell; the panel, the queue and the conversation
-// stay. It acts at once, also while the model answers.
+// clearScreen empties the output area as Ctrl-L does in a shell: what was
+// on the screen scrolls into the terminal's history, where scrolling up
+// finds it again. The panel, the queue and the conversation stay; it acts
+// at once, also while the model answers.
 func (t *TUI) clearScreen() {
 	t.input.mu.Lock()
 	defer t.input.mu.Unlock()
 	terminalMu.Lock()
 	defer terminalMu.Unlock()
+	height := getTerminalHeight()
+	// Take the panel away (it is drawn again below), then scroll the whole
+	// screen up from its last row.
+	fmt.Print("\r")
+	if t.scr.cursorRow > 0 {
+		fmt.Printf("\033[%dA", t.scr.cursorRow)
+	}
+	fmt.Printf("\033[J\033[%d;1H%s", height, strings.Repeat("\n", height-1))
 	t.scr.history = nil
-	fmt.Print("\033[3J")
-	t.fullRepaintLocked()
+	t.repaintLocked(false)
 }
 
 // relayout draws the panel again, from outside the editor.
@@ -240,7 +248,11 @@ func (t *TUI) paintLocked(committed string) {
 // fullRepaintLocked draws the whole screen again: the last lines of the
 // output, then the panel on the last rows. For a new layout (a resize,
 // /clear, the start).
-func (t *TUI) fullRepaintLocked() {
+func (t *TUI) fullRepaintLocked() { t.repaintLocked(true) }
+
+// repaintLocked is fullRepaintLocked; with erase false the screen is
+// already blank and only the cursor goes home.
+func (t *TUI) repaintLocked(erase bool) {
 	width, height := getTerminalWidth(), getTerminalHeight()
 	rows, curRow, curCol := t.panelRows(width, height)
 	room := height - len(rows)
@@ -249,7 +261,10 @@ func (t *TUI) fullRepaintLocked() {
 		hist = hist[len(hist)-room:]
 	}
 	var b strings.Builder
-	b.WriteString("\033[?2026h\033[?25l\033[H\033[2J")
+	b.WriteString("\033[?2026h\033[?25l\033[H")
+	if erase {
+		b.WriteString("\033[2J")
+	}
 	b.WriteString(strings.Repeat("\r\n", room-len(hist)))
 	for _, l := range hist {
 		b.WriteString(truncateWidth(l, width-1) + "\033[0m\r\n")
