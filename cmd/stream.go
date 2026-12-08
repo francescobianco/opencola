@@ -53,7 +53,7 @@ func (t *TUI) connect(p *config.ProviderConfig) {
 				msg += ", running now: " + strings.Join(running, ", ")
 			}
 			t.setPhase(fmt.Sprintf("queued #%d", position))
-			t.event("queue", msg)
+			t.event("wait", msg)
 		}
 		gate.OnDone = func(tk llmq.Ticket, err error) {
 			t.transcript.Event("engine_call", engineCallFields(tk, err))

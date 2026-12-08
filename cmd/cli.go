@@ -357,7 +357,7 @@ func (t *TUI) handleCommand(input string) bool {
 			{"/model <slug>", "Select a model"},
 			{"/models", "Open model selector"},
 			{"/reset", "Reset conversation"},
-			{"/clear", "Clear the screen"},
+			{"/clear, clear", "Clear the screen and its scrollback, also during an answer"},
 			{"/status", "Show current status"},
 			{"/exit, /quit, :q", "Exit the program"},
 			{"quit, exit", "Exit the program (no slash)"},
@@ -475,7 +475,7 @@ func (t *TUI) handleCommand(input string) bool {
 		fmt.Fprintln(out, "Session reset")
 
 	case "/clear":
-		t.renderInitialLayout(false)
+		t.clearScreen()
 
 	case "/status":
 		if t.ag.IsConnected() {

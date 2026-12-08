@@ -55,11 +55,11 @@ sleep 2
 tmux send-keys -t "$T" -l "typed during the run"
 sleep 6
 out=$(history)
-answer=$(sed -n '/ task   /,/ done   /p' <<<"$out" | sed '1d;$d' | tr '\n' ' ' | sed 's/ *$//')
+answer=$(sed -n '/ task /,/ done /p' <<<"$out" | sed '1d;$d' | tr '\n' ' ' | sed 's/ *$//')
 [ "$answer" = "This answer arrives slowly, one word at a time, so the screen can be watched mid-stream." ]
 check "answer intact, broken only between words" $? "'$answer'"
-! has "$(sed -n '/ task   /,/ done   /p' <<<"$out")" "typed during"
-check "keys typed during the run are not echoed into the answer" $? "$(sed -n '/ task   /,/ done   /p' <<<"$out")"
+! has "$(sed -n '/ task /,/ done /p' <<<"$out")" "typed during"
+check "keys typed during the run are not echoed into the answer" $? "$(sed -n '/ task /,/ done /p' <<<"$out")"
 has "$(screen | tail -3 | head -1)" "> typed during the run"
 check "the input line stays live during the run" $? "$(screen | tail -3 | head -1)"
 for i in $(seq 1 21); do tmux send-keys -t "$T" BSpace; done
@@ -82,10 +82,10 @@ has "$(screen)" "Hello! I am a fake model"; check "the next prompt works" $? "$(
 echo "[4] errors, tools, reasoning"
 prompt "error please"
 sleep 1.5
-has "$(screen)" "error  chat: chat completion: HTTP 500"; check "server error shown in the flow" $? "$(screen | tail -4)"
+has "$(screen)" "fail chat: chat completion: HTTP 500"; check "server error shown in the flow" $? "$(screen | tail -4)"
 prompt "use the tool"
 sleep 2
-has "$(screen)" "tool   exec  echo tool-line-1" && has "$(screen)" "↳ 2 lines" && has "$(screen)" "tool-line-1 and tool-line-2"
+has "$(screen)" "tool exec  echo tool-line-1" && has "$(screen)" "↳ 2 lines" && has "$(screen)" "tool-line-1 and tool-line-2"
 check "tool call then answer" $? "$(screen | tail -8)"
 prompt "think first"
 sleep 2
@@ -106,7 +106,7 @@ has "$(status_line)" "2 queued"; check "status bar counts the queue" $? "$(statu
 has "$(status_line)" "writing"; check "status bar shows the phase" $? "$(status_line)"
 sleep 8
 s=$(screen)
-has "$s" "you    hello queued" && has "$s" "you    think queued" && has "$s" "two paragraphs" && ! has "$(screen | tail -4)" "queued:"
+has "$s" "user hello queued" && has "$s" "user think queued" && has "$s" "two paragraphs" && ! has "$(screen | tail -4)" "queued:"
 check "queued messages run in order, the queue empties" $? "$(screen | tail -8)"
 
 echo "[6] resize during a long answer"
@@ -121,6 +121,18 @@ has "$(history)" "End of the long answer." && has "$(history)" "30. item number 
 check "nothing of the answer lost" $? "$(screen | tail -6)"
 long=$(history | awk 'length > 60' | grep -v 'OpenCola v2.0.0' | sed -n '/word0/,$p')
 [ -z "$long" ]; check "lines laid out in the new width" $? "$long"
+
+echo "[7] /clear empties the screen and the scrollback, also during an answer"
+prompt "slow before clear"
+sleep 1.5
+prompt "/clear"
+sleep 0.4
+s=$(screen)
+! has "$s" "slow before clear" && has "$(status_line)" "writing" && [ "$(tail -3 <<<"$s" | head -1)" = ">" ]
+check "cleared at once; the run and the panel go on" $? "$(tail -6 <<<"$s")"
+sleep 7
+has "$(screen)" "watched" && ! has "$(screen)" "user /clear"
+check "the answer goes on after the clear, no echo of /clear" $? "$(screen | tail -6)"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

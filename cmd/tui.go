@@ -36,16 +36,13 @@ import (
 
 // Lane colours in the flow.
 var laneStyle = map[string]string{
-	"task":   "\033[38;5;75m",  // blue
-	"tool":   "\033[38;5;80m",  // cyan
-	"queue":  "\033[38;5;178m", // amber
-	"oracle": "\033[38;5;141m", // violet
-	"decide": "\033[38;5;141m",
-	"infer":  "\033[38;5;141m",
-	"error":  "\033[38;5;203m", // red
-	"done":   "\033[38;5;71m",  // green
-	"you":    "\033[1;97m",
-	"info":   "\033[2m",
+	"task": "\033[38;5;75m",  // blue
+	"tool": "\033[38;5;80m",  // cyan
+	"wait": "\033[38;5;178m", // amber
+	"fail": "\033[38;5;203m", // red
+	"done": "\033[38;5;71m",  // green
+	"user": "\033[1;97m",
+	"info": "\033[2m",
 }
 
 func runAgentMode(initialPrompt string, detect, resume bool) error {
@@ -157,6 +154,19 @@ func (t *TUI) renderInitialLayout(showBanner bool) {
 		banner[0] = strings.Replace(banner[0], "OpenCola", "\033[1;97mOpenCola\033[0m", 1)
 		t.scr.history = banner
 	}
+	t.fullRepaintLocked()
+}
+
+// clearScreen empties the output area and the terminal's scrollback, as
+// clear does in a Unix shell; the panel, the queue and the conversation
+// stay. It acts at once, also while the model answers.
+func (t *TUI) clearScreen() {
+	t.input.mu.Lock()
+	defer t.input.mu.Unlock()
+	terminalMu.Lock()
+	defer terminalMu.Unlock()
+	t.scr.history = nil
+	fmt.Print("\033[3J")
 	t.fullRepaintLocked()
 }
 
@@ -317,11 +327,12 @@ func (t *TUI) queueLines(width int) []string {
 // renderEventLog prints an untagged event line.
 func (t *TUI) renderEventLog(message string) { t.event("info", message) }
 
-// event prints a timestamped line tagged with its lane; long lines continue
+// event prints a timestamped line tagged with its lane (four letters:
+// user, task, tool, wait, fail, done, info); long lines continue
 // under the text.
 func (t *TUI) event(lane, message string) {
 	ts := time.Now().Format("15:04:05")
-	tag := fmt.Sprintf("%-6s", lane)
+	tag := fmt.Sprintf("%-4s", lane)
 	prefix := ts + " " + tag + " "
 	f := newFlow(getTerminalWidth()-1, len(prefix))
 	text := f.Write(prefix+message) + f.Flush()
@@ -407,6 +418,9 @@ func (t *TUI) submit(line string) {
 	case "quit", "exit", "/exit", "/quit", ":q", ":q!", ":wq":
 		t.requestQuit()
 		return
+	case "/clear", "clear":
+		t.clearScreen()
+		return
 	}
 	t.queueMu.Lock()
 	t.queue = append(t.queue, line)
@@ -449,11 +463,8 @@ func (t *TUI) runner() {
 
 // execute runs one line: a command, or a prompt for the model.
 func (t *TUI) execute(line string) {
-	t.event("you", line)
-	if strings.HasPrefix(line, "/") || strings.ToLower(line) == "clear" {
-		if strings.ToLower(line) == "clear" {
-			line = "/clear"
-		}
+	t.event("user", line)
+	if strings.HasPrefix(line, "/") {
 		if t.handleCommand(line) {
 			t.requestQuit()
 		}
@@ -510,9 +521,9 @@ func (t *TUI) runPrompt(line string) {
 	t.endStreamLine()
 	switch {
 	case interrupted:
-		t.event("error", fmt.Sprintf("interrupted after %.1fs", time.Since(started).Seconds()))
+		t.event("fail", fmt.Sprintf("interrupted after %.1fs", time.Since(started).Seconds()))
 	case err != nil:
-		t.event("error", err.Error())
+		t.event("fail", err.Error())
 	default:
 		if !t.streamed && output != "" {
 			t.printBlock(output)
@@ -712,7 +723,7 @@ func countOthers(list []llmq.Ticket, self int) int {
 
 func toolLane(failed bool) string {
 	if failed {
-		return "error"
+		return "fail"
 	}
 	return "tool"
 }
