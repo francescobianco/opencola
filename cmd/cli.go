@@ -38,6 +38,12 @@ func Run() error {
 	if len(os.Args) > 1 && os.Args[1] == "quest" {
 		return runQuestCommand(os.Args[2:])
 	}
+	if len(os.Args) > 1 && os.Args[1] == "session" {
+		return runSessionCommand(os.Args[2:])
+	}
+	if len(os.Args) > 1 && os.Args[1] == "ocp" {
+		return runOCPCommand(os.Args[2:])
+	}
 	if len(os.Args) > 1 && os.Args[1] == "panel" {
 		return runPanel(os.Args[2:])
 	}
@@ -136,6 +142,8 @@ func printUsage() {
 	fmt.Println("  --cwd <dir>     working directory (default: current dir)")
 	fmt.Println("  --no-detect     don't look for a local engine (llama.cpp, Ollama, LM Studio, vLLM)")
 	fmt.Println("  --ocp           speak the OpenCola Control Protocol on stdin/stdout (see docs/OCP.md)")
+	fmt.Println("  session ...     OCP sessions that outlive their clients: start, list, stop (opencola session -h)")
+	fmt.Println("  ocp attach <n>  speak OCP to a running session")
 	fmt.Println("  --freebuff      legacy: pilot the freebuff CLI in a pty instead of the native agent")
 	fmt.Println("  --continue      resume this directory's last conversation (and engine cache, if saved)")
 	fmt.Println("  -h, --help      show this help")

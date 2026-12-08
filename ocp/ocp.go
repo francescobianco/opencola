@@ -65,6 +65,11 @@ type Server struct {
 
 	out   *bufio.Writer
 	outMu sync.Mutex
+	// emit, when set, receives every outgoing message instead of out (the
+	// hub, which numbers and broadcasts them).
+	emit func(keyword string, payload any)
+	// handleMu serializes commands when several clients are attached.
+	handleMu sync.Mutex
 
 	jobsMu   sync.Mutex
 	jobs     map[string]context.CancelFunc
@@ -121,6 +126,10 @@ func (s *Server) finish() {
 
 // send writes one message: a keyword, optionally followed by a JSON payload.
 func (s *Server) send(keyword string, payload any) {
+	if s.emit != nil {
+		s.emit(keyword, payload)
+		return
+	}
 	s.outMu.Lock()
 	defer s.outMu.Unlock()
 	s.out.WriteString(keyword)

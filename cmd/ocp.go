@@ -13,7 +13,19 @@ import (
 
 // runOCPMode serves the OpenCola Control Protocol on stdin/stdout, so that
 // another program can drive OpenCola. Nothing else is written to stdout.
+// The session ends with its input: for a session that outlives its client,
+// see opencola session.
 func runOCPMode(detect, resume bool) error {
+	cfg, closeTranscript := buildOCPConfig(detect, resume, "ocp", "")
+	defer closeTranscript()
+	return ocp.New(cfg).Serve(os.Stdin, os.Stdout)
+}
+
+// buildOCPConfig connects to the endpoint and prepares an OCP session: the
+// agent, the shared queue, the transcript (kind and name) and persistence.
+// The returned function closes the transcript.
+func buildOCPConfig(detect, resume bool, kind, name string) (ocp.Config, func()) {
+	closeTranscript := func() {}
 	setup := resolveEndpoint(detect)
 	ag := agent.New(nil, defaultTools())
 	ag.SetSystemPrompt(systemPrompt())
@@ -29,16 +41,20 @@ func runOCPMode(detect, resume bool) error {
 		var main provider.Provider
 		main, local, ctxSize := openProvider(setup.active)
 		baseURL := normalizeProviderBaseURL(setup.active.Provider, setup.active.BaseURL)
-		main, gate := joinQueue(main, baseURL, local, "ocp", "")
+		owner := "ocp"
+		if name != "" {
+			owner = name
+		}
+		main, gate := joinQueue(main, baseURL, local, owner, "")
 		ag.SetProvider(main)
 		if local {
 			persist.prepare(main, baseURL)
 		}
 		cfg.Main = main
 		if cwd, err := os.Getwd(); err == nil {
-			if w, err := transcript.Open(cwd, "ocp", "", map[string]any{"version": version, "provider": main.Name(), "model": main.ModelName(), "base_url": baseURL, "ctx": ctxSize}); err == nil {
+			if w, err := transcript.Open(cwd, kind, name, map[string]any{"version": version, "provider": main.Name(), "model": main.ModelName(), "base_url": baseURL, "ctx": ctxSize}); err == nil {
 				cfg.Transcript = w
-				defer w.Close(nil)
+				closeTranscript = func() { w.Close(nil) }
 				if gate != nil {
 					gate.OnDone = func(tk llmq.Ticket, err error) { w.Event("engine_call", engineCallFields(tk, err)) }
 				}
@@ -70,5 +86,5 @@ func runOCPMode(detect, resume bool) error {
 			}
 		}
 	}
-	return ocp.New(cfg).Serve(os.Stdin, os.Stdout)
+	return cfg, closeTranscript
 }

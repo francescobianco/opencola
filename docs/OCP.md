@@ -20,6 +20,50 @@ With `--continue`, `readyok` carries `"resumed":{"messages":N,"cache_warm":bool}
 The task conversation is saved after every successful task, and the engine's
 KV cache on exit when the engine supports it.
 
+With `--ocp` the session belongs to its controller: it ends with the
+controller's input. For work that must survive the controller (a long task,
+a controller that restarts), use a detached session.
+
+## Detached sessions
+
+A detached session is an OCP session that lives on its own, like a quest. It
+does not depend on the program that started it: the controller attaches,
+gives work, detaches or dies, and comes back later for the results.
+
+```bash
+opencola session start night --cwd ~/project   # background, own process group, no terminal
+opencola ocp attach night                       # OCP on stdin/stdout, same protocol
+opencola ocp attach night --from 412            # first replay what came after seq 412
+opencola session list                           # name, state, pid, workspace
+opencola session stop night                     # cancel running jobs and end it
+opencola session serve night                    # foreground, for launchd or systemd
+```
+
+The protocol is the same as with `--ocp`, with these differences:
+
+- Every message about the session carries `"seq"`, which grows by one per
+  message. Keep the last one you saw.
+- On connect the session sends `attached {"seq":N,"jobs":[...],"clients":K}`:
+  the last seq so far and the jobs running.
+- `replay {"from":S}` resends the messages after `S` up to the `attached`
+  seq, then `replayok {"from":S,"to":N,"replayed":R}`. Later messages arrive
+  live, so nothing is lost or repeated. It keeps the last 20000 messages;
+  older ones are reported as `"missed"`.
+- Jobs keep running when no client is attached. A client that closes its
+  connection or dies only detaches.
+- `quit` and `detach` end only your connection (`detached {"jobs":[...]}`);
+  `detach {"wait":true}` first waits until no job runs. `opencola ocp
+  attach` sends it at the end of its input, so `printf 'task ...' | opencola
+  ocp attach night` returns with the result; `--no-wait` leaves at once.
+- `shutdown` ends the session for everyone: running jobs are cancelled, then
+  `bye`.
+- Several clients can attach at once. They share the session and all see
+  every message.
+
+The session's calls join the machine's shared queue under its name, its
+transcript is `.opencola/transcripts/<time>-session-<name>.jsonl` in the
+workspace, its log and registry entry are in `~/.config/opencola/sessions/`.
+
 ## Conventions
 
 - One message per line, UTF-8, `\n` terminated.
