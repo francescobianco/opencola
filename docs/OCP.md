@@ -62,7 +62,10 @@ The protocol is the same as with `--ocp`, with these differences:
 
 The session's calls join the machine's shared queue under its name, its
 transcript is `.opencola/transcripts/<time>-session-<name>.jsonl` in the
-workspace, its log and registry entry are in `~/.config/opencola/sessions/`.
+workspace, its log, registry entry and live state are in
+`~/.config/opencola/detached/`. The panel (`opencola panel`) shows every
+session: running jobs with their step and current action, the session's
+calls in the shared queue, clients attached, and the last result.
 
 ## Conventions
 

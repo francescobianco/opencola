@@ -7,6 +7,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -165,3 +166,34 @@ func TestEncodeLine(t *testing.T) {
 }
 
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
+
+func TestHubStatus(t *testing.T) {
+	model := gatedModel{release: make(chan struct{})}
+	srv := New(Config{Version: "test", Main: model, Agent: agent.New(model, nil)})
+	var mu sync.Mutex
+	var last HubStatus
+	srv.OnHubStatus = func(st HubStatus) { mu.Lock(); last = st; mu.Unlock() }
+	get := func() HubStatus { mu.Lock(); defer mu.Unlock(); return last }
+	path := filepath.Join(t.TempDir(), "s.sock")
+	ln, _ := net.Listen("unix", path)
+	stop := make(chan struct{})
+	go srv.ServeHub(ln, stop)
+	defer close(stop)
+
+	a := dialHub(t, path)
+	a.until("attached", nil)
+	a.send(`task {"id":"t1","prompt":"fix the parser"}`)
+	a.until("started", nil)
+	time.Sleep(1500 * time.Millisecond)
+	st := get()
+	if st.Clients != 1 || len(st.Jobs) != 1 || st.Jobs[0].Preview != "fix the parser" || st.Jobs[0].Doing != "asking the model" {
+		t.Fatalf("running: %+v", st)
+	}
+	close(model.release)
+	a.until("result", byID("t1"))
+	time.Sleep(1500 * time.Millisecond)
+	st = get()
+	if st.Done != 1 || len(st.Jobs) != 0 || st.LastJob == nil || !st.LastJob.OK || !strings.Contains(st.LastJob.Result, "fix the parser") {
+		t.Fatalf("finished: %+v %+v", st, st.LastJob)
+	}
+}

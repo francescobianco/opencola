@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/francescobianco/opencola/ocp"
 	"net/http"
 	"os"
 	"strings"
@@ -88,6 +89,13 @@ type panelQuest struct {
 	Calls     []llmq.Ticket `json:"calls"` // the quest's model calls, running or queued
 }
 
+// panelSession is a detached OCP session as the panel shows it.
+type panelSession struct {
+	Info  sessionInfo    `json:"info"`
+	State *ocp.HubStatus `json:"state,omitempty"`
+	Calls []llmq.Ticket  `json:"calls"`
+}
+
 type panelEngine struct {
 	llmq.Queue
 	Slots []engineSlot `json:"slots"` // live, from the engine itself
@@ -126,7 +134,22 @@ func panelData() map[string]any {
 			quests = append(quests, pq)
 		}
 	}
-	return map[string]any{"now": time.Now(), "quests": quests, "engines": engines}
+	sessions := []panelSession{}
+	for _, info := range allSessions() {
+		ps := panelSession{Info: info, Calls: []llmq.Ticket{}}
+		if st, ok := loadSessionState(info.Name); ok {
+			ps.State = &st
+		}
+		for _, e := range queues {
+			for _, t := range append(append([]llmq.Ticket{}, e.Running...), e.Waiting...) {
+				if t.Owner == info.Name && t.Workspace == info.Workspace {
+					ps.Calls = append(ps.Calls, t)
+				}
+			}
+		}
+		sessions = append(sessions, ps)
+	}
+	return map[string]any{"now": time.Now(), "quests": quests, "sessions": sessions, "engines": engines}
 }
 
 // liveEngineSlots asks a llama.cpp engine what its slots are doing: a token
@@ -165,7 +188,7 @@ func liveEngineSlots(baseURL string) ([]engineSlot, string) {
 
 const panelHTML = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OpenCola quests</title>
+<title>OpenCola</title>
 <style>
 :root{color-scheme:light dark;--bg:#0f1115;--card:#171a21;--fg:#e6e8ec;--mute:#8b93a1;--line:#262b35;--ok:#3fb950;--warn:#d29922;--acc:#58a6ff;--pre:#a371f7}
 @media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--card:#fff;--fg:#1c2128;--mute:#5f6b7a;--line:#e1e4e8}}
@@ -189,8 +212,8 @@ pre{white-space:pre-wrap;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospa
 .dir{font-size:13px;margin:4px 0}.dir b{color:var(--warn)}a{color:var(--acc)}.empty{color:var(--mute)}
 h2{font-size:13px;margin:0 0 6px;color:var(--mute);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
 </style></head><body>
-<header><h1>OpenCola quests</h1><span id="upd"></span></header>
-<main><div id="engines"></div><div id="list" style="display:grid;gap:14px"><p class="empty">loading…</p></div></main>
+<header><h1>OpenCola</h1><span id="upd"></span></header>
+<main><div id="engines"></div><div id="sessions" style="display:grid;gap:14px"></div><div id="list" style="display:grid;gap:14px"><p class="empty">loading…</p></div></main>
 <script>
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let skew=0;const now=()=>Date.now()+skew;
@@ -234,13 +257,32 @@ function questCard(q){const s=q.state,c=s.cycles||0,p=c?Math.round(100*(s.progre
  '<details'+(q.running?' open':'')+'><summary>latest cycles</summary>'+(recent||'<p class="empty">none yet</p>')+'</details>'+
  '<details><summary>notes</summary><pre>'+esc(q.notes||"—")+'</pre></details>'+
  '<div style="margin-top:8px;font-size:12px"><a href="journal?ws='+encodeURIComponent(q.workspace)+'&name='+encodeURIComponent(q.name)+'" target="_blank">full journal</a></div></section>'}
+function sessionCard(x){const i=x.info,s=x.state||{},jobs=s.jobs||[];
+ const st=i.alive?"run":"";const label=i.alive?"running":"stopped";
+ let live='';
+ if(i.alive){
+  const calls=(x.calls||[]).map(callLine).map(v=>'<div>'+v+'</div>').join('');
+  const js=jobs.map(j=>'<div><span class="k tool">'+esc(j.lane)+' '+esc(j.id)+'</span> '+(j.preview?'“'+esc(j.preview)+'” · ':'')+(j.step?'step <b>'+j.step+'</b> · ':'')+esc(j.doing||'starting')+' · for '+dur(secs(j.started))+'</div>').join('');
+  const stale=!zero(s.updated)&&secs(s.updated)>20?'<div class="q">no state update for '+dur(secs(s.updated))+'</div>':'';
+  live='<div class="live">'+(js||'<div><span class="k idle">idle</span> <span class="idle">waiting for work</span></div>')+calls+
+   (s.activity?'<div><span class="k idle">last</span> '+esc(s.activity)+' · '+ago(s.activity_at)+'</div>':'')+stale+'</div>'}
+ const lj=s.last_job;
+ const last=lj?'<div><b>last job:</b> '+esc(lj.lane)+' '+esc(lj.id)+' · '+(lj.ok?'<span class="gen">ok</span>':'<span class="q">'+esc(lj.error||'failed')+'</span>')+(lj.seconds?' · '+dur(lj.seconds):'')+' · '+ago(lj.ended)+(lj.result?'<pre>'+esc(lj.result)+'</pre>':'')+'</div>':'';
+ return '<section class="card"><div class="top"><span class="dot '+st+'"></span><span class="name">'+esc(i.name)+'</span><span class="badge">session</span>'+
+ '<span class="badge">'+label+'</span>'+(i.alive?'<span class="badge">pid '+i.pid+' · up '+dur(secs(i.started))+'</span>':'<span class="badge">stopped '+ago(i.stopped)+'</span>')+
+ (s.clients?'<span class="badge">'+s.clients+' attached</span>':'')+'<span class="badge">'+esc(i.workspace)+'</span></div>'+live+
+ '<div class="stats"><span><b>'+(s.done||0)+'</b> jobs done</span><span><b>'+(s.failed||0)+'</b> failed</span><span><b>'+(s.seq||0)+'</b> messages</span><span>started <b>'+ago(i.started)+'</b></span></div>'+last+
+ (i.alive?'<div style="margin-top:6px;font-size:12px;color:var(--mute)">attach: <code>opencola ocp attach '+esc(i.name)+' --from '+(s.seq||0)+'</code></div>':'')+'</section>'}
 let data=null,okAt=0;
 function render(){if(!data)return;
  document.getElementById("engines").innerHTML=(data.engines||[]).map(engineCard).join("");
+ const ss=data.sessions||[],live=ss.filter(x=>x.info.alive),old=ss.filter(x=>!x.info.alive).slice(0,5);
+ const sel=document.getElementById("sessions"),wasOpen=!!sel.querySelector("details.old[open]");
+ sel.innerHTML=ss.length?'<h2>Sessions</h2>'+live.map(sessionCard).join("")+(old.length?'<details class="old"'+(wasOpen?' open':'')+'><summary>'+old.length+' stopped session'+(old.length>1?'s':'')+'</summary><div style="display:grid;gap:14px;margin-top:8px">'+old.map(sessionCard).join("")+'</div></details>':''):'';
  const qs=data.quests||[];const el=document.getElementById("list");
- if(!qs.length){el.innerHTML='<p class="empty">No quests yet. Start one with <code>opencola quest &lt;name&gt; "&lt;objective&gt;"</code>.</p>';}
+ if(!qs.length){el.innerHTML='<h2>Quests</h2><p class="empty">No quests yet. Start one with <code>opencola quest &lt;name&gt; "&lt;objective&gt;"</code>.</p>';}
  else{qs.sort((a,b)=>(b.running-a.running)||a.name.localeCompare(b.name));
-  const open=[...el.querySelectorAll("details")].map(d=>d.open);el.innerHTML=qs.map(questCard).join("");
+  const open=[...el.querySelectorAll("details")].map(d=>d.open);el.innerHTML='<h2>Quests</h2>'+qs.map(questCard).join("");
   if(open.length)el.querySelectorAll("details").forEach((d,i)=>{if(i<open.length)d.open=open[i]})}
  document.getElementById("upd").textContent=new Date(now()).toLocaleTimeString()+" · data "+((Date.now()-okAt)/1000).toFixed(0)+"s old"}
 async function load(){try{const r=await fetch("api/quests",{cache:"no-store"});data=await r.json();skew=new Date(data.now)-Date.now();okAt=Date.now()}

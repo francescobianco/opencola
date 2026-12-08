@@ -43,6 +43,8 @@ type hub struct {
 	clients  map[*hubClient]bool
 	shutdown chan struct{}
 	once     sync.Once
+	tracker  *hubTracker
+	dirty    bool
 }
 
 type hubClient struct {
@@ -64,8 +66,11 @@ func (c *hubClient) close() {
 // closed. Then it cancels the running jobs, waits for them, runs BeforeExit
 // and returns.
 func (s *Server) ServeHub(ln net.Listener, stop <-chan struct{}) error {
-	h := &hub{s: s, clients: map[*hubClient]bool{}, shutdown: make(chan struct{})}
+	h := &hub{s: s, clients: map[*hubClient]bool{}, shutdown: make(chan struct{}), tracker: newHubTracker(), dirty: true}
 	s.emit = h.publish
+	if s.OnHubStatus != nil {
+		go h.reportStatus()
+	}
 	go func() {
 		select {
 		case <-stop:
@@ -88,12 +93,47 @@ func (s *Server) ServeHub(ln net.Listener, stop <-chan struct{}) error {
 		close(c.out)
 	}
 	h.clients = map[*hubClient]bool{}
+	h.dirty = true
 	h.mu.Unlock()
+	h.flushStatus()
 	time.Sleep(100 * time.Millisecond) // let writers flush bye
 	return nil
 }
 
 func (h *hub) stop() { h.once.Do(func() { close(h.shutdown) }) }
+
+// reportStatus hands the session state to OnHubStatus when it changed, at
+// most once a second, and every 10 seconds anyway (a heartbeat).
+func (h *hub) reportStatus() {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	last := time.Time{}
+	for {
+		select {
+		case <-h.shutdown:
+			return
+		case <-tick.C:
+		}
+		h.mu.Lock()
+		due := h.dirty || time.Since(last) > 10*time.Second
+		h.mu.Unlock()
+		if due {
+			h.flushStatus()
+			last = time.Now()
+		}
+	}
+}
+
+func (h *hub) flushStatus() {
+	if h.s.OnHubStatus == nil {
+		return
+	}
+	h.mu.Lock()
+	st := h.tracker.status(len(h.clients))
+	h.dirty = false
+	h.mu.Unlock()
+	h.s.OnHubStatus(st)
+}
 
 // publish numbers a message, keeps it for replay and sends it to every
 // attached client.
@@ -101,6 +141,8 @@ func (h *hub) publish(keyword string, payload any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.seq++
+	h.tracker.observe(h.seq, keyword, payload)
+	h.dirty = true
 	line := encodeLine(keyword, payload, h.seq)
 	h.log = append(h.log, hubEvent{h.seq, line})
 	if len(h.log) > HubLogSize {
@@ -173,6 +215,7 @@ func (h *hub) serveClient(conn net.Conn) {
 	h.mu.Lock()
 	c.attached = h.seq
 	h.clients[c] = true
+	h.dirty = true
 	h.deliver(c, encodeLine("attached", map[string]any{"seq": h.seq, "jobs": h.s.runningJobs(), "clients": len(h.clients)}, 0))
 	h.mu.Unlock()
 
@@ -216,6 +259,7 @@ func (h *hub) drop(c *hubClient) {
 	if h.clients[c] {
 		delete(h.clients, c)
 		close(c.out) // the writer flushes what is queued and closes
+		h.dirty = true
 	}
 	h.mu.Unlock()
 }

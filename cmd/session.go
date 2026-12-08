@@ -58,9 +58,10 @@ var sessionName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 func sessionsDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return filepath.Join(".opencola", "sessions")
+		return filepath.Join(".opencola", "detached")
 	}
-	return filepath.Join(home, ".config", "opencola", "sessions")
+	// Not "sessions": that directory holds the saved TUI conversations.
+	return filepath.Join(home, ".config", "opencola", "detached")
 }
 
 func sessionSocket(name string) string {
@@ -86,6 +87,43 @@ func saveSession(info sessionInfo) error {
 	info.Alive = false
 	data, _ := json.MarshalIndent(info, "", "  ")
 	return os.WriteFile(filepath.Join(sessionsDir(), info.Name+".json"), data, 0o644)
+}
+
+// sessionStatePath is the live state a session writes for the panel.
+func sessionStatePath(name string) string {
+	return filepath.Join(sessionsDir(), name+".state.json")
+}
+
+func loadSessionState(name string) (ocp.HubStatus, bool) {
+	var st ocp.HubStatus
+	data, err := os.ReadFile(sessionStatePath(name))
+	if err != nil || json.Unmarshal(data, &st) != nil {
+		return st, false
+	}
+	return st, true
+}
+
+// allSessions lists the registered sessions, running first, then the most
+// recently started.
+func allSessions() []sessionInfo {
+	entries, _ := os.ReadDir(sessionsDir())
+	var list []sessionInfo
+	for _, e := range entries {
+		n, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || strings.HasSuffix(n, ".state") {
+			continue
+		}
+		if info, err := loadSession(n); err == nil && info.Name == n {
+			list = append(list, info)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Alive != list[j].Alive {
+			return list[i].Alive
+		}
+		return list[i].Started.After(list[j].Started)
+	})
+	return list
 }
 
 func socketAnswers(path string) bool {
@@ -280,7 +318,16 @@ func serveSession(name string, opts sessionOptions) error {
 		log("received %v: shutting down", s)
 		close(stop)
 	}()
-	err = ocp.New(cfg).ServeHub(ln, stop)
+	srv := ocp.New(cfg)
+	statePath := sessionStatePath(name)
+	srv.OnHubStatus = func(st ocp.HubStatus) {
+		data, _ := json.Marshal(st)
+		tmp := statePath + ".tmp"
+		if os.WriteFile(tmp, data, 0o644) == nil {
+			_ = os.Rename(tmp, statePath)
+		}
+	}
+	err = srv.ServeHub(ln, stop)
 	if cur, lerr := loadSession(name); lerr == nil && cur.PID == info.PID {
 		info.Stopped = time.Now()
 		_ = saveSession(info)
@@ -367,16 +414,7 @@ func attachSession(name string, opts sessionOptions) error {
 }
 
 func listSessions(asJSON bool) error {
-	entries, _ := os.ReadDir(sessionsDir())
-	var list []sessionInfo
-	for _, e := range entries {
-		if n, ok := strings.CutSuffix(e.Name(), ".json"); ok {
-			if info, err := loadSession(n); err == nil {
-				list = append(list, info)
-			}
-		}
-	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Started.After(list[j].Started) })
+	list := allSessions()
 	if asJSON {
 		data, _ := json.MarshalIndent(list, "", "  ")
 		fmt.Println(string(data))

@@ -70,6 +70,9 @@ type Server struct {
 	emit func(keyword string, payload any)
 	// handleMu serializes commands when several clients are attached.
 	handleMu sync.Mutex
+	// OnHubStatus, when set, receives the state of a hub session when it
+	// changes, at most about once a second (for the panel).
+	OnHubStatus func(HubStatus)
 
 	jobsMu   sync.Mutex
 	jobs     map[string]context.CancelFunc
@@ -277,7 +280,16 @@ func (s *Server) startJob(lane, rest string) {
 	s.wg.Add(1)
 	s.jobsMu.Unlock()
 
-	s.send("started", map[string]string{"id": hdr.ID, "lane": lane})
+	started := map[string]string{"id": hdr.ID, "lane": lane}
+	var text struct {
+		Prompt   string `json:"prompt"`
+		Question string `json:"question"`
+	}
+	_ = json.Unmarshal(payload, &text)
+	if p := text.Prompt + text.Question; p != "" {
+		started["preview"] = preview(p, 160)
+	}
+	s.send("started", started)
 
 	go func() {
 		defer s.wg.Done()
