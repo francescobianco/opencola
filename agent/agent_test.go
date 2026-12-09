@@ -188,3 +188,77 @@ func TestRepeatWatch(t *testing.T) {
 		t.Fatalf("changed output flagged: %q", n)
 	}
 }
+
+// thinkingProvider thinks without end unless asked without thinking.
+type thinkingProvider struct {
+	scriptedProvider
+	noThinking []bool
+}
+
+func (p *thinkingProvider) Chat(ctx context.Context, msgs []provider.Message, defs []provider.ToolDefinition, h provider.StreamHandler) (provider.Response, error) {
+	p.noThinking = append(p.noThinking, provider.NoThinking(ctx))
+	if !provider.NoThinking(ctx) {
+		for i := 0; i < 1000; i++ {
+			if ctx.Err() != nil {
+				return provider.Response{}, ctx.Err()
+			}
+			h.OnReasoning("hmm, let me think again. ")
+		}
+	}
+	return provider.Response{Content: "answer"}, nil
+}
+
+func TestReasoningBudgetAsksAgainWithoutThinking(t *testing.T) {
+	p := &thinkingProvider{}
+	a := New(p, nil)
+	a.SetReasoningBudget(100)
+	var cut int
+	out, err := a.RunWithHooks(context.Background(), "q", RunHooks{
+		OnReasoningCut: func(step, chars int, secs float64) { cut = chars },
+	})
+	if err != nil || out != "answer" {
+		t.Fatalf("out %q err %v", out, err)
+	}
+	if len(p.noThinking) != 2 || p.noThinking[0] || !p.noThinking[1] {
+		t.Fatalf("calls: %v", p.noThinking)
+	}
+	if cut <= 100 || cut > 200 {
+		t.Fatalf("cut after %d characters", cut)
+	}
+}
+
+type cdTool struct{ echoTool }
+
+func (cdTool) NormalizeArgs(args string) (string, string) {
+	if strings.HasPrefix(args, "cd /ws && ") {
+		return strings.TrimPrefix(args, "cd /ws && "), "[no cd]"
+	}
+	return args, ""
+}
+
+func TestNormalizedCallsAreKeptAndNotedOnce(t *testing.T) {
+	p := &scriptedProvider{responses: []provider.Response{
+		{ToolCalls: []provider.ToolCall{{ID: "1", Name: "exec", Arguments: "cd /ws && ls"}}},
+		{ToolCalls: []provider.ToolCall{{ID: "2", Name: "exec", Arguments: "cd /ws && pwd"}}},
+		{Content: "done"},
+	}}
+	a := New(p, []tools.Tool{cdTool{echoTool{"exec"}}})
+	if _, err := a.Run(context.Background(), "q"); err != nil {
+		t.Fatal(err)
+	}
+	var calls, notes int
+	for _, m := range a.Messages() {
+		for _, tc := range m.ToolCalls {
+			calls++
+			if strings.Contains(tc.Arguments, "cd ") {
+				t.Fatalf("kept with cd: %s", tc.Arguments)
+			}
+		}
+		if m.Role == "tool" && strings.Contains(m.Content, "[no cd]") {
+			notes++
+		}
+	}
+	if calls != 2 || notes != 1 {
+		t.Fatalf("calls %d notes %d", calls, notes)
+	}
+}

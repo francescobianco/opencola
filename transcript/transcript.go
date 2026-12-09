@@ -194,6 +194,12 @@ func (w *Writer) Hooks(prompt string, h agent.RunHooks) agent.RunHooks {
 			h.OnToolResult(step, call, output, failed, secs)
 		}
 	}
+	out.OnReasoningCut = func(step, chars int, secs float64) {
+		w.Event("reasoning_cut", map[string]any{"step": step, "chars": chars, "secs": round(secs, 3)})
+		if h.OnReasoningCut != nil {
+			h.OnReasoningCut(step, chars, secs)
+		}
+	}
 	return out
 }
 

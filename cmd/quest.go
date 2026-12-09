@@ -43,6 +43,8 @@ Flags (attach, say): --as <name> (who you are, default $USER), --json (raw proto
 Flags (running):
   --cwd <dir>       workspace (default: current directory)
   --steps <n>       model calls per cycle (default 25)
+  --think <chars>   thinking allowed per model call; past it the call is asked
+                    again without thinking (default 3000, 0: no limit)
   --pause <dur>     rest between cycles, e.g. 30s, 5m (default 0)
   --cycles <n>      stop after n cycles in this run (default: never)
   --no-push         commit after each cycle but never push
@@ -52,12 +54,18 @@ Flags (running):
 
 Ctrl-C pauses after the current cycle; press it again to stop at once.`
 
+// defaultThinkBudget bounds a quest call's thinking, in characters. Most
+// calls think under 2000; the rare one that goes to 5000-8000 costs minutes
+// of decode on a small machine (docs/TUNING.md, cycles 7-8).
+const defaultThinkBudget = 3000
+
 type questOptions struct {
 	name, objective string
 	as              string
 	asJSON          bool
 	timeout         time.Duration
 	steps, cycles   int
+	think           int
 	pause           time.Duration
 	noPush          bool
 	branch          string
@@ -66,7 +74,7 @@ type questOptions struct {
 }
 
 func runQuestCommand(args []string) error {
-	opts := questOptions{detect: true, as: defaultOperator(), timeout: 30 * time.Minute}
+	opts := questOptions{detect: true, as: defaultOperator(), timeout: 30 * time.Minute, think: defaultThinkBudget}
 	var positional []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -103,6 +111,16 @@ func runQuestCommand(args []string) error {
 			} else {
 				opts.cycles = n
 			}
+		case "--think":
+			v, err := next()
+			if err != nil {
+				return err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				return fmt.Errorf("--think expects a number of characters (0: no limit)")
+			}
+			opts.think = n
 		case "--pause":
 			v, err := next()
 			if err != nil {
@@ -301,6 +319,7 @@ func runQuest(workspace string, opts questOptions) error {
 			}
 			ag := agent.New(main, tools.DefaultIn(workspace))
 			ag.SetSystemPrompt(questSystemPrompt(workspace, card, runner.SystemContext()))
+			ag.SetReasoningBudget(opts.think)
 			return ag
 		},
 		Router:     lanes.NewRouter(main),

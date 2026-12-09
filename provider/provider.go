@@ -62,6 +62,20 @@ type PromptProgress struct {
 
 type laneKey struct{}
 
+type noThinkingKey struct{}
+
+// WithoutThinking asks for a call with the model's thinking turned off (for
+// engines whose chat template knows enable_thinking).
+func WithoutThinking(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noThinkingKey{}, true)
+}
+
+// NoThinking tells whether a call was asked without thinking.
+func NoThinking(ctx context.Context) bool {
+	v, _ := ctx.Value(noThinkingKey{}).(bool)
+	return v
+}
+
 // WithLane tags a context with the lane a model call belongs to (task,
 // infer, oracle, decide, predict, chat), for queueing and monitoring.
 func WithLane(ctx context.Context, lane string) context.Context {

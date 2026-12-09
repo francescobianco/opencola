@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +50,60 @@ func (e ExecTool) Parameters() map[string]any {
 		},
 		"required": []string{"command"},
 	}
+}
+
+// leadingCd matches a command that starts by changing to a directory.
+var leadingCd = regexp.MustCompile(`^\s*cd\s+("([^"]+)"|'([^']+)'|([^\s;&|]+))\s*(&&|;)\s*`)
+
+// NormalizeArgs drops a leading `cd <working directory> &&`: the command
+// already runs there. A small model that writes it once copies it into
+// every later call of the run, paying its tokens each time; without it in
+// the conversation, there is nothing to copy.
+func (e ExecTool) NormalizeArgs(args string) (string, string) {
+	var m map[string]any
+	if json.Unmarshal([]byte(args), &m) != nil {
+		return args, ""
+	}
+	command, _ := m["command"].(string)
+	match := leadingCd.FindStringSubmatch(command)
+	if match == nil {
+		return args, ""
+	}
+	dir := e.Dir
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
+	target := match[2] + match[3] + match[4]
+	if !samePath(target, dir) {
+		return args, ""
+	}
+	rest := command[len(match[0]):]
+	if strings.TrimSpace(rest) == "" {
+		return args, ""
+	}
+	m["command"] = rest
+	out, err := json.Marshal(m)
+	if err != nil {
+		return args, ""
+	}
+	return string(out), fmt.Sprintf("[OpenCola: commands already run in %s, so the leading `cd %s &&` was removed from your call; leave it out.]", dir, target)
+}
+
+// samePath tells whether target (absolute, or "." ) names dir.
+func samePath(target, dir string) bool {
+	if target == "." || target == "./" {
+		return true
+	}
+	if !filepath.IsAbs(target) || dir == "" {
+		return false
+	}
+	a, b := filepath.Clean(target), filepath.Clean(dir)
+	if a == b {
+		return true
+	}
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	return err1 == nil && err2 == nil && ra == rb
 }
 
 type execArgs struct {

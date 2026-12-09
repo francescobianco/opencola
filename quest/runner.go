@@ -261,7 +261,9 @@ func (r *Runner) SystemContext() string {
 	}
 	fmt.Fprintf(&b, "Repository: %s is a git repository on the branch %s. After each cycle OpenCola commits all your changes and the journal, and %s. Do not switch branches or rewrite history. The mission is defined in %s, which the operator may edit.\n\n", q.Workspace, q.Branch(), remote, MissionFile)
 	fmt.Fprintf(&b, "Rules: work inside %s. Keep the increment small enough to finish in one cycle (at most %d tool steps). Leave things in a working state.\n\n", q.Workspace, max(r.MaxSteps-2, 1))
-	fmt.Fprintf(&b, "End your final answer with exactly these lines:\nDONE: <what you did>\nRESULT: <what you observed, the outcome>\nNEXT: <the most promising next step>\nNOTES:\n<the quest notes rewritten for the next cycle, at most %d characters: state of the work, key decisions, what works and what does not, open threads, next ideas, operator wishes. Plain text, dense.>", r.NotesLimit)
+	// The final answer is decoded token by token on a small machine: every
+	// line of it costs seconds, so it is kept to the report and the notes.
+	fmt.Fprintf(&b, "Your final answer is only these lines, with nothing before them:\nDONE: <one line: what you did>\nRESULT: <one line: the outcome>\nNEXT: <one line: the most promising next step>\nNOTES:\n<the quest notes for the next cycle, at most %d characters: state of the work, key decisions, what works and what does not, open threads, operator wishes. Plain text, dense; no code, no commands.>", r.NotesLimit)
 	return b.String()
 }
 
@@ -440,6 +442,9 @@ func (r *Runner) cycle(ctx context.Context, n int) error {
 				s.Seconds += secs
 			})
 			r.activity(fmt.Sprintf("cycle %d: step %d done (%.0fs)", n, step, secs))
+		},
+		OnReasoningCut: func(step, chars int, secs float64) {
+			r.logf("  ✂ step %d thought %d characters in %.0fs: asked again without thinking", step, chars, secs)
 		},
 		OnToolCall: func(step int, call provider.ToolCall) {
 			r.logf("  ⚒ %s %s", call.Name, compact(call.Arguments, 100))

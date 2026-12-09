@@ -244,7 +244,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []T
 	if (p.name == "llama.cpp" || p.name == "local") && h.OnProgress != nil {
 		req.ReturnProgress = true
 	}
-	if p.noThinking {
+	if p.noThinking || NoThinking(ctx) {
 		req.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
 	}
 	for _, t := range tools {

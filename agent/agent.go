@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/francescobianco/opencola/provider"
 	"github.com/francescobianco/opencola/session"
@@ -18,6 +19,9 @@ type Agent struct {
 	session      *session.Session
 	systemPrompt string
 	maxSteps     int
+	// reasoningBudget, in characters, cuts a call whose thinking runs
+	// longer and asks again without thinking (0: no limit).
+	reasoningBudget int
 }
 
 func New(p provider.Provider, toolList []tools.Tool) *Agent {
@@ -42,6 +46,12 @@ func (a *Agent) SetMaxSteps(n int) {
 		a.maxSteps = n
 	}
 }
+
+// SetReasoningBudget bounds the thinking of one model call, in characters:
+// past it the call is stopped and asked again with thinking off. The prompt
+// is the same, so the engine has it cached and the second call starts at
+// once. 0 means no limit.
+func (a *Agent) SetReasoningBudget(chars int) { a.reasoningBudget = max(chars, 0) }
 
 // Restore replaces the conversation, for resuming a saved session. The
 // messages are kept byte for byte, so a restored engine cache still matches.
@@ -115,6 +125,9 @@ type RunHooks struct {
 	OnCallEnd    func(step int, resp provider.Response, seconds float64)
 	OnToolCall   func(step int, call provider.ToolCall)
 	OnToolResult func(step int, call provider.ToolCall, output string, failed bool, seconds float64)
+	// OnReasoningCut: a call thought past the budget and is asked again
+	// without thinking.
+	OnReasoningCut func(step int, chars int, seconds float64)
 }
 
 // LastStepNote is appended to the tool results before the last allowed model
@@ -148,8 +161,9 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 	a.session.Add(provider.Message{Role: "user", Content: input})
 
 	var result strings.Builder
-	tools := a.getToolDefinitions()
+	defs := a.getToolDefinitions()
 	repeats := newRepeatWatch()
+	noted := map[string]bool{}
 
 	for step := 1; step <= a.maxSteps; step++ {
 		log("querying model %s", a.provider.ModelName())
@@ -158,10 +172,7 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 		}
 
 		started := time.Now()
-		resp, err := a.provider.Chat(ctx, a.session.Messages, tools, provider.StreamHandler{
-			OnContent:   hooks.OnContent,
-			OnReasoning: hooks.OnReasoning,
-		})
+		resp, err := a.chat(ctx, step, defs, hooks)
 		if err != nil {
 			a.session.Messages = a.session.Messages[:before]
 			a.forgetFiles()
@@ -172,6 +183,27 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 		}
 		if hooks.OnCallEnd != nil {
 			hooks.OnCallEnd(step, resp, time.Since(started).Seconds())
+		}
+
+		// Calls are kept as normalized by their tools (see tools.ArgsNormalizer).
+		var notes map[int]string
+		for i, tc := range resp.ToolCalls {
+			n, ok := a.tools[tc.Name].(tools.ArgsNormalizer)
+			if !ok {
+				continue
+			}
+			args, note := n.NormalizeArgs(tc.Arguments)
+			if args == tc.Arguments {
+				continue
+			}
+			resp.ToolCalls[i].Arguments = args
+			if note != "" && !noted[note] {
+				noted[note] = true
+				if notes == nil {
+					notes = map[int]string{}
+				}
+				notes[i] = note
+			}
 		}
 
 		// Reasoning is shown live but not kept: it would only fill the context.
@@ -186,13 +218,16 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 			return result.String(), nil
 		}
 
-		for _, tc := range resp.ToolCalls {
+		for i, tc := range resp.ToolCalls {
 			if hooks.OnToolCall != nil {
 				hooks.OnToolCall(step, tc)
 			}
 			toolStart := time.Now()
 			output, failed := a.runTool(ctx, tc, log)
 			if note := repeats.check(step, tc, output, failed); note != "" {
+				output += "\n\n" + note
+			}
+			if note := notes[i]; note != "" {
 				output += "\n\n" + note
 			}
 			if hooks.OnToolResult != nil {
@@ -217,6 +252,38 @@ func (a *Agent) RunWithHooks(ctx context.Context, input string, hooks RunHooks) 
 	a.session.Messages = a.session.Messages[:before]
 	a.forgetFiles()
 	return result.String(), fmt.Errorf("stopped after %d model calls without a final answer", a.maxSteps)
+}
+
+// chat makes one model call. With a reasoning budget, a call that thinks
+// past it is stopped and made again with thinking off.
+func (a *Agent) chat(ctx context.Context, step int, defs []provider.ToolDefinition, hooks RunHooks) (provider.Response, error) {
+	handler := provider.StreamHandler{OnContent: hooks.OnContent, OnReasoning: hooks.OnReasoning}
+	if a.reasoningBudget <= 0 {
+		return a.provider.Chat(ctx, a.session.Messages, defs, handler)
+	}
+	callCtx, cancel := context.WithCancel(ctx)
+	chars, cut := 0, false
+	started := time.Now()
+	handler.OnReasoning = func(d string) {
+		if hooks.OnReasoning != nil {
+			hooks.OnReasoning(d)
+		}
+		chars += utf8.RuneCountInString(d)
+		if chars > a.reasoningBudget && !cut {
+			cut = true
+			cancel()
+		}
+	}
+	resp, err := a.provider.Chat(callCtx, a.session.Messages, defs, handler)
+	cancel()
+	if !cut || ctx.Err() != nil {
+		return resp, err
+	}
+	if hooks.OnReasoningCut != nil {
+		hooks.OnReasoningCut(step, chars, time.Since(started).Seconds())
+	}
+	handler.OnReasoning = hooks.OnReasoning
+	return a.provider.Chat(provider.WithoutThinking(ctx), a.session.Messages, defs, handler)
 }
 
 func (a *Agent) runTool(ctx context.Context, tc provider.ToolCall, log func(string, ...any)) (string, bool) {

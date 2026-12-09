@@ -321,3 +321,33 @@ func TestPrologCheck(t *testing.T) {
 		t.Fatalf("good file flagged (or a directive was run): %q", n)
 	}
 }
+
+func TestExecDropsLeadingCdToItsDir(t *testing.T) {
+	dir := t.TempDir()
+	e := ExecTool{Dir: dir}
+	cases := []struct{ cmd, want string }{
+		{"cd " + dir + " && ls -la", "ls -la"},
+		{"cd '" + dir + "'; ls", "ls"},
+		{"cd \"" + dir + "/\" && go test ./...", "go test ./..."},
+		{"cd . && ls", "ls"},
+		{"cd /elsewhere && ls", ""},
+		{"cd sub && ls", ""},
+		{"ls && cd " + dir, ""},
+		{"cd " + dir, ""},
+	}
+	for _, c := range cases {
+		args, _ := json.Marshal(map[string]any{"command": c.cmd, "timeout_s": 5})
+		out, note := e.NormalizeArgs(string(args))
+		var m map[string]any
+		_ = json.Unmarshal([]byte(out), &m)
+		if c.want == "" {
+			if out != string(args) || note != "" {
+				t.Errorf("%q changed to %s", c.cmd, out)
+			}
+			continue
+		}
+		if m["command"] != c.want || m["timeout_s"] != float64(5) || note == "" {
+			t.Errorf("%q: got %s (note %q)", c.cmd, out, note)
+		}
+	}
+}

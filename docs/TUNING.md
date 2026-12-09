@@ -7,6 +7,23 @@ given machine, model and engine configuration.
 
 ---
 
+## 2026-12-09: thinking budget and the `cd` habit (implemented)
+
+- **Thinking budget.** The long final answers were mostly thinking (5244
+  characters of reasoning in cycle 7's last call, 8021 in another call;
+  most calls stay under 2000). A quest call now thinks at most 3000
+  characters (`--think`, 0 for no limit): past it the call is stopped and
+  made again with `enable_thinking: false`. The prompt is the same, so the
+  engine has it cached. Logged as `reasoning_cut` in the transcript and
+  `✂` in the quest log.
+- **Shorter final answer.** DONE, RESULT and NEXT are one line each,
+  nothing before them, and the notes hold no code or commands.
+- **`cd` removed from the conversation.** The habit is in-context
+  imitation: cycles 7 and 10 have no `cd`, while in cycles 8 and 9, once
+  the model wrote one, every later call copied it. exec now drops a
+  leading `cd <workspace> &&` from the call before it is kept, so there is
+  nothing to copy, and says so once per run.
+
 ## 2026-12-09: audit of cycles 7 and 8 (phase 4, H10-H12, `--cache-ram 2048`)
 
 Both cycles judged as progress (0.78, 0.95), 14m49s and 11m43s. 25 task

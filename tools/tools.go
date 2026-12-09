@@ -31,3 +31,11 @@ func DefaultIn(dir string) []Tool {
 		ExecTool{Dir: dir},
 	}
 }
+
+// ArgsNormalizer is a tool that rewrites the arguments of a call before the
+// call is kept in the conversation, so the model does not learn a habit
+// from its own past calls. note, when not empty, tells the model why (the
+// agent shows each note once per run).
+type ArgsNormalizer interface {
+	NormalizeArgs(args string) (normalized, note string)
+}
