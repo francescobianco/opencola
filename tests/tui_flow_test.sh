@@ -24,6 +24,7 @@ python3 "$ROOT/tests/tools/fake_llm.py" "$PORT" --delay 0.02 &
 FAKE=$!
 for _ in $(seq 1 50); do curl -sf -m1 "http://127.0.0.1:$PORT/health" >/dev/null && break; sleep 0.1; done
 mkdir -p "$H/proj"
+printf 'line one\nline two\n' > "$H/proj/notes.txt"
 printf 'OPENAI_BASE_URL=http://127.0.0.1:%s/v1\n' "$PORT" > "$H/.opencolarc"
 tmux new-session -d -s "$T" -x 80 -y 24 "cd $H/proj && HOME=$H TERM=xterm-256color $BIN --no-detect; sleep 60"
 sleep 1.5
@@ -135,6 +136,21 @@ check "what was on the screen is still in the scrollback" $? "$(history | tail -
 sleep 7
 has "$(screen)" "watched" && ! has "$(screen)" "user /clear"
 check "the answer goes on after the clear, no echo of /clear" $? "$(screen | tail -6)"
+
+echo "[8] read-only shell commands run without the model"
+requests() { curl -s "http://127.0.0.1:$PORT/stats" | python3 -c 'import json,sys; print(json.load(sys.stdin)["chat_requests"])'; }
+before=$(requests)
+prompt "ls"
+sleep 0.6
+prompt "cat notes.txt"
+sleep 0.6
+s=$(screen)
+has "$s" "notes.txt" && has "$s" "line two" && has "$s" "no model call" && [ "$(requests)" = "$before" ]
+check "ls and cat run at once, no model call" $? "requests $before -> $(requests); $(screen | tail -8)"
+prompt "find the bug in notes.txt"
+sleep 1
+has "$(history)" "You said: [The user ran these commands" && has "$(history)" '$ ls  (1 line)' && has "$(history)" '$ cat notes.txt  (2 lines)'
+check "the next prompt carries a compact record of them" $? "$(screen | tail -8)"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

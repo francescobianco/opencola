@@ -229,6 +229,7 @@ type TUI struct {
 	// The continuous TUI (tui.go).
 	scr         liveScreen         // the panel on the screen (tui.go)
 	pending     string             // the streamed line still being written
+	shellNotes  []string           // commands the user ran, for the next prompt (shell.go)
 	queueMu     sync.Mutex         // guards queue, runCancel, keyTaker
 	queue       []string           // lines waiting for the runner
 	runCancel   context.CancelFunc // stops the run in progress
@@ -364,6 +365,8 @@ func (t *TUI) handleCommand(input string) bool {
 			{"Esc, Ctrl-C", "Stop the answer in progress (queued messages go on)"},
 			{"Enter", "Send; while the model answers, the message waits in the queue"},
 			{"Ctrl-J", "New line in the message"},
+			{"ls, cat f, git status…", "Read-only commands run at once, without the model"},
+			{"!<command>", "Run any shell command, without the model"},
 			{"Ctrl-C twice", "Exit"},
 		})
 
@@ -472,6 +475,7 @@ func (t *TUI) handleCommand(input string) bool {
 
 	case "/reset":
 		t.ag.Reset()
+		t.shellNotes = nil
 		fmt.Fprintln(out, "Session reset")
 
 	case "/clear":

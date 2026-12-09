@@ -45,6 +45,8 @@ def words(text):
 
 
 class Handler(BaseHTTPRequestHandler):
+    chat_requests = 0  # POSTs received, for tests that check no call was made
+
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *a):
@@ -63,11 +65,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"data": [{"id": "fake-model"}]})
         if self.path.startswith("/props"):
             return self.send_json({"total_slots": 1, "default_generation_settings": {"n_ctx": 8192}})
+        if self.path.startswith("/stats"):
+            return self.send_json({"chat_requests": Handler.chat_requests})
         if self.path.startswith("/health"):
             return self.send_json({"status": "ok"})
         self.send_json({"error": "not found"}, 404)
 
     def do_POST(self):
+        Handler.chat_requests += 1
         try:
             self.answer()
         except (BrokenPipeError, ConnectionResetError):

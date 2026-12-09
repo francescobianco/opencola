@@ -479,6 +479,11 @@ func (t *TUI) runner() {
 // execute runs one line: a command, or a prompt for the model.
 func (t *TUI) execute(line string) {
 	t.event("user", line)
+	if cmd, ok := shellCommand(line); ok {
+		t.runShell(cmd)
+		t.renderStatusBar()
+		return
+	}
 	if strings.HasPrefix(line, "/") {
 		if t.handleCommand(line) {
 			t.requestQuit()
@@ -498,6 +503,7 @@ func (t *TUI) runPrompt(line string) {
 	if len(t.ag.Messages()) == 0 {
 		t.ag.SetSystemPrompt(systemPrompt())
 	}
+	line = t.withShellContext(line)
 	rec := t.transcriptWriter()
 	t.waitForModel()
 	ctx, cancel := context.WithCancel(t.ctx)
