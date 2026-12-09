@@ -13,6 +13,7 @@
 
 **No cloud. No tokens billed. No round trips. Your model, your box, your code.**
 
+[![Release](https://img.shields.io/github/v/release/francescobianco/opencola?color=5c2ea8)](https://github.com/francescobianco/opencola/releases/latest)
 [![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License: MIT](https://img.shields.io/badge/license-MIT-5c2ea8)](LICENSE)
 [![Local first](https://img.shields.io/badge/runs-100%25%20local-2ea043)](#why-opencola-when-your-llm-is-local)
@@ -84,13 +85,74 @@ and the inference engine share one computer.** Everything follows from that.
 
 ## Quick start
 
-**1. Build it** (Go 1.25+):
+**1. Install it.** Download a prebuilt binary from the
+[latest release](https://github.com/francescobianco/opencola/releases/latest)
+for Linux, macOS or Windows, on x86_64 or ARM64.
+
+<details open>
+<summary><b>Linux and macOS</b></summary>
+
+```bash
+OS=$(uname -s | tr A-Z a-z)                                   # linux or darwin
+ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')    # amd64 or arm64
+TAG=$(curl -fsSL https://api.github.com/repos/francescobianco/opencola/releases/latest | grep -m1 '"tag_name"' | cut -d'"' -f4)
+curl -fsSL "https://github.com/francescobianco/opencola/releases/download/$TAG/opencola-$TAG-$OS-$ARCH.tar.gz" | tar xz
+mkdir -p ~/.local/bin && install -m 0755 "opencola-$TAG-$OS-$ARCH/opencola" ~/.local/bin/opencola
+opencola --version
+```
+
+Make sure `~/.local/bin` is on your `PATH`. On macOS the binary is not
+signed: if Gatekeeper blocks it, run
+`xattr -d com.apple.quarantine ~/.local/bin/opencola`.
+
+</details>
+
+<details>
+<summary><b>Windows (PowerShell)</b></summary>
+
+```powershell
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
+$tag  = (Invoke-RestMethod https://api.github.com/repos/francescobianco/opencola/releases/latest).tag_name
+$name = "opencola-$tag-windows-$arch"
+Invoke-WebRequest "https://github.com/francescobianco/opencola/releases/download/$tag/$name.zip" -OutFile "$name.zip"
+Expand-Archive "$name.zip" -DestinationPath .
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\opencola" | Out-Null
+Move-Item -Force "$name\opencola.exe" "$env:LOCALAPPDATA\Programs\opencola\"
+[Environment]::SetEnvironmentVariable("Path", "$([Environment]::GetEnvironmentVariable('Path','User'));$env:LOCALAPPDATA\Programs\opencola", "User")
+```
+
+Open a new terminal and run `opencola --version`. Windows Terminal is
+recommended. The `exec` tool uses `sh` when one is on the `PATH` (Git for
+Windows, MSYS2), otherwise `cmd.exe`.
+
+</details>
+
+<details>
+<summary><b>Verify the download</b></summary>
+
+Each release ships a `SHA256SUMS` file. Run this in the folder that holds the
+downloaded archive:
+
+```bash
+curl -fsSLO "https://github.com/francescobianco/opencola/releases/download/$TAG/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS      # on macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
+```
+
+The snippet above pipes the archive straight into `tar`. To verify it, download
+it with `curl -fsSLO` first, check it, then unpack it.
+
+</details>
+
+<details>
+<summary><b>Build from source</b> (Go 1.25+)</summary>
 
 ```bash
 git clone https://github.com/francescobianco/opencola.git
 cd opencola
 make install        # puts opencola in ~/.local/bin
 ```
+
+</details>
 
 **2. Start a model on this machine**, with any OpenAI-compatible server:
 
