@@ -111,7 +111,8 @@ func runFreebuffMode(opts pilotOptions) error {
 	}
 
 	sigCh := make(chan os.Signal, 4)
-	signal.Notify(sigCh, syscall.SIGWINCH, syscall.SIGTERM, syscall.SIGHUP)
+	notifyResize(sigCh)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigCh)
 
 	buf := make([]byte, 1)
@@ -123,8 +124,8 @@ func runFreebuffMode(opts pilotOptions) error {
 			return nil
 
 		case s := <-sigCh:
-			switch s {
-			case syscall.SIGWINCH:
+			switch {
+			case isResizeSignal(s):
 				p.resize()
 			default:
 				p.killFreebuff()

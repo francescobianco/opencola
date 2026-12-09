@@ -1,31 +1,27 @@
 package cmd
 
 import (
-	"syscall"
-	"unsafe"
+	"os"
+
+	"golang.org/x/term"
 )
 
-type winsize struct {
-	Row    uint16
-	Col    uint16
-	Xpixel uint16
-	Ypixel uint16
+// terminalSize is the size of the terminal on stdout, or 80x24 when stdout
+// is not a terminal.
+func terminalSize() (cols, rows int) {
+	cols, rows, err := term.GetSize(int(os.Stdout.Fd()))
+	if err != nil || cols <= 0 || rows <= 0 {
+		return 80, 24
+	}
+	return cols, rows
 }
 
 func getTerminalWidth() int {
-	var ws winsize
-	_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, uintptr(syscall.Stdout), uintptr(syscall.TIOCGWINSZ), uintptr(unsafe.Pointer(&ws)))
-	if ws.Col == 0 {
-		return 80
-	}
-	return int(ws.Col)
+	cols, _ := terminalSize()
+	return cols
 }
 
 func getTerminalHeight() int {
-	var ws winsize
-	_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, uintptr(syscall.Stdout), uintptr(syscall.TIOCGWINSZ), uintptr(unsafe.Pointer(&ws)))
-	if ws.Row == 0 {
-		return 24
-	}
-	return int(ws.Row)
+	_, rows := terminalSize()
+	return rows
 }

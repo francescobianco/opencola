@@ -17,7 +17,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -65,7 +64,7 @@ func (s State) Running() bool {
 	if s.PID <= 0 {
 		return false
 	}
-	return syscall.Kill(s.PID, 0) == nil
+	return processAlive(s.PID)
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)

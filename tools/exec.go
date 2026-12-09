@@ -127,7 +127,8 @@ func (e ExecTool) Execute(ctx context.Context, args string) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, "sh", "-c", parsed.Command)
+	shell, shellArgv := shellArgs(parsed.Command)
+	cmd := exec.CommandContext(runCtx, shell, shellArgv...)
 	cmd.Dir = e.Dir
 	// Stdin stays nil: the null device, so nothing waits for input. The
 	// command runs in its own process group, and the whole group is killed
