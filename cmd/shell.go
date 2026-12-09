@@ -37,7 +37,7 @@ var readGitCommands = map[string]bool{
 
 // shellCommand tells whether a line is a command to run directly, and
 // returns it.
-func shellCommand(line string) (string, bool) {
+func shellCommand(line, dir string) (string, bool) {
 	line = strings.TrimSpace(line)
 	if strings.HasPrefix(line, "!") {
 		cmd := strings.TrimSpace(line[1:])
@@ -48,7 +48,7 @@ func shellCommand(line string) (string, bool) {
 	}
 	// A pipe is fine between read commands: ls | wc -l, cat f | grep x.
 	for i, part := range strings.Split(line, "|") {
-		if !readOnlyCommand(strings.Fields(part), i > 0) {
+		if !readOnlyCommand(strings.Fields(part), i > 0, dir) {
 			return "", false
 		}
 	}
@@ -57,13 +57,13 @@ func shellCommand(line string) (string, bool) {
 
 // readOnlyCommand: piped, it reads the previous command's output and may
 // have no operand.
-func readOnlyCommand(words []string, piped bool) bool {
+func readOnlyCommand(words []string, piped bool, dir string) bool {
 	if len(words) == 0 {
 		return false
 	}
 	name := words[0]
 	if name == "git" {
-		return len(words) >= 2 && readGitCommands[words[1]] && operandsLookLikePaths(words[2:], false, true)
+		return len(words) >= 2 && readGitCommands[words[1]] && operandsLookLikePaths(words[2:], false, true, dir)
 	}
 	spec, ok := readCommands[name]
 	if !ok {
@@ -85,10 +85,10 @@ func readOnlyCommand(words []string, piped bool) bool {
 						return false
 					}
 				}
-				return operandsLookLikePaths(args[:i], false, false)
+				return operandsLookLikePaths(args[:i], false, false, dir)
 			}
 		}
-		return operandsLookLikePaths(args, false, false)
+		return operandsLookLikePaths(args, false, false, dir)
 	case "ls", "ll", "la", "tree", "du":
 	default:
 		// These read their operands; without any they would read the
@@ -97,13 +97,13 @@ func readOnlyCommand(words []string, piped bool) bool {
 			return false
 		}
 	}
-	return operandsLookLikePaths(args, spec.pattern, false)
+	return operandsLookLikePaths(args, spec.pattern, false, dir)
 }
 
 // operandsLookLikePaths: every operand that is not an option names a path
 // that exists (or a glob that matches); with pattern, the first one may be
 // anything (grep's pattern). loose accepts git's revisions (HEAD~1, main).
-func operandsLookLikePaths(args []string, pattern, loose bool) bool {
+func operandsLookLikePaths(args []string, pattern, loose bool, dir string) bool {
 	for _, a := range args {
 		if strings.HasPrefix(a, "-") {
 			continue
@@ -112,7 +112,7 @@ func operandsLookLikePaths(args []string, pattern, loose bool) bool {
 			pattern = false
 			continue
 		}
-		if loose || pathExists(a) || isNumber(a) { // head -n 20 f
+		if loose || pathExists(a, dir) || isNumber(a) { // head -n 20 f
 			continue
 		}
 		return false
@@ -141,12 +141,15 @@ func hasOperand(args []string) bool {
 	return false
 }
 
-func pathExists(a string) bool {
+// pathExists: a, relative to dir, names a path that exists.
+func pathExists(a, dir string) bool {
 	a = strings.Trim(a, `"'`)
 	if strings.HasPrefix(a, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
 			a = filepath.Join(home, a[2:])
 		}
+	} else if !filepath.IsAbs(a) && dir != "" {
+		a = filepath.Join(dir, a)
 	}
 	if strings.ContainsAny(a, "*?[") {
 		m, _ := filepath.Glob(a)
@@ -161,7 +164,7 @@ const shellDisplayLines = 200
 
 // runShell runs a command for the user and keeps a compact record of it for
 // the model.
-func (t *TUI) runShell(command string) {
+func (t *TUI) runShell(command, dir string) {
 	t.setPhase("running " + strings.Fields(command)[0])
 	t.enableSpinner()
 	started := time.Now()
@@ -170,7 +173,7 @@ func (t *TUI) runShell(command string) {
 	t.runCancel = cancel
 	t.queueMu.Unlock()
 	args := fmt.Sprintf(`{"command":%q}`, command)
-	out, err := tools.ExecTool{MaxBytes: 256 * 1024}.Execute(ctx, args)
+	out, err := tools.ExecTool{MaxBytes: 256 * 1024, Dir: dir}.Execute(ctx, args)
 	cancel()
 	t.queueMu.Lock()
 	t.runCancel = nil
@@ -203,7 +206,7 @@ func (t *TUI) runShell(command string) {
 	} else {
 		t.event("done", status)
 	}
-	t.shellNotes = append(t.shellNotes, shellContext(command, out, err))
+	t.shellNotes = append(t.shellNotes, shellNote{dir: dir, text: shellContext(command, out, err)})
 }
 
 // shellContext is what the model is told of a command the user ran: a
@@ -264,13 +267,20 @@ func clipText(s string, max int) string {
 	return s[:head] + fmt.Sprintf("\n… %d characters left out …\n", len(s)-max) + s[len(s)-tail:]
 }
 
+// shellNote is a command the user ran, as told to the model, and where.
+type shellNote struct{ dir, text string }
+
 // withShellContext puts the commands the user ran since the last message in
 // front of the prompt, so the model knows what the user has seen.
 func (t *TUI) withShellContext(prompt string) string {
 	if len(t.shellNotes) == 0 {
 		return prompt
 	}
-	notes := strings.Join(t.shellNotes, "\n\n")
+	var texts []string
+	for _, n := range t.shellNotes {
+		texts = append(texts, n.text)
+	}
+	notes := strings.Join(texts, "\n\n")
 	t.shellNotes = nil
 	return "[The user ran these commands in the shell; this is what they saw:]\n" + notes + "\n\n" + prompt
 }

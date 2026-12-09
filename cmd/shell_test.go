@@ -22,7 +22,7 @@ func TestShellCommandDetection(t *testing.T) {
 		"which go", "head -n 20 main.go", "find . -name '*.go' -type f", "!make test", "! echo hi",
 	}
 	for _, c := range commands {
-		if _, ok := shellCommand(c); !ok {
+		if _, ok := shellCommand(c, dir); !ok {
 			t.Errorf("%q should run as a command", c)
 		}
 	}
@@ -34,11 +34,11 @@ func TestShellCommandDetection(t *testing.T) {
 		"cat $(echo main.go)", "pwd please", "find . -delete", "find src -exec rm {} +", "head -n",
 	}
 	for _, p := range prompts {
-		if _, ok := shellCommand(p); ok {
+		if _, ok := shellCommand(p, dir); ok {
 			t.Errorf("%q should stay a prompt", p)
 		}
 	}
-	if c, _ := shellCommand("!  make test "); c != "make test" {
+	if c, _ := shellCommand("!  make test ", dir); c != "make test" {
 		t.Errorf("bang command %q", c)
 	}
 }

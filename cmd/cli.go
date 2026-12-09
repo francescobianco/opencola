@@ -227,11 +227,20 @@ type TUI struct {
 	modelReady  chan struct{}  // closed when the engine's model list has been read
 
 	// The continuous TUI (tui.go).
-	scr         liveScreen         // the panel on the screen (tui.go)
-	pending     string             // the streamed line still being written
-	shellNotes  []string           // commands the user ran, for the next prompt (shell.go)
+	scr        liveScreen  // the panel on the screen (tui.go)
+	pending    string      // the streamed line still being written
+	md         mdBold      // ** markers in the stream (markdown.go)
+	mdOpen     bool        // bold runs on from the last committed line
+	shellNotes []shellNote // commands the user ran, for the next prompt (shell.go)
+
+	// The current directory and the project of the context (workdir.go).
+	dirMu       sync.Mutex
+	cwd         string             // where cd has taken the user
+	prevDir     string             // for cd -
+	project     string             // the project the conversation belongs to
+	promptDir   string             // the directory of the last prompt (runner only)
 	queueMu     sync.Mutex         // guards queue, runCancel, keyTaker
-	queue       []string           // lines waiting for the runner
+	queue       []queuedLine       // lines waiting for the runner
 	runCancel   context.CancelFunc // stops the run in progress
 	keyTaker    chan rune          // a command reading keys itself
 	wake        chan struct{}

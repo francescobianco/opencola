@@ -23,7 +23,7 @@ trap cleanup EXIT INT
 python3 "$ROOT/tests/tools/fake_llm.py" "$PORT" --delay 0.02 &
 FAKE=$!
 for _ in $(seq 1 50); do curl -sf -m1 "http://127.0.0.1:$PORT/health" >/dev/null && break; sleep 0.1; done
-mkdir -p "$H/proj"
+mkdir -p "$H/proj" "$H/other/.git" "$H/other/src"
 printf 'line one\nline two\n' > "$H/proj/notes.txt"
 printf 'OPENAI_BASE_URL=http://127.0.0.1:%s/v1\n' "$PORT" > "$H/.opencolarc"
 tmux new-session -d -s "$T" -x 80 -y 24 "cd $H/proj && HOME=$H TERM=xterm-256color $BIN --no-detect; sleep 60"
@@ -151,6 +151,37 @@ prompt "find the bug in notes.txt"
 sleep 1
 has "$(history)" "You said: [The user ran these commands" && has "$(history)" '$ ls  (1 line)' && has "$(history)" '$ cat notes.txt  (2 lines)'
 check "the next prompt carries a compact record of them" $? "$(screen | tail -8)"
+
+echo "[9] cd moves at once; the context follows the project at the next prompt"
+b=$(history | grep -A3 "type /help")
+[ -z "$(sed -n 2p <<<"$b")" ] && grep -qE "^[0-9:]{8} path ~/proj$" <<<"$(sed -n 3p <<<"$b")"
+check "after the banner a blank row, then the starting directory as a path line" $? "$b"
+tmux send-keys -t "$T" -l "cd ../ot"; tmux send-keys -t "$T" Tab; sleep 0.3
+has "$(screen | tail -3 | head -1)" "> cd ../other/"; check "Tab completes the directory" $? "$(screen | tail -3 | head -1)"
+tmux send-keys -t "$T" Enter; sleep 0.4
+before=$(requests)
+has "$(screen)" "path ~/other · project other:" && has "$(screen)" "starts" && [ "$(requests)" = "$before" ]
+check "cd is immediate, says the project changes, no model call" $? "$(screen | tail -5)"
+prompt "cd src"; sleep 0.3
+prompt "ls"; sleep 0.5
+has "$(screen)" "path ~/other/src" && ! has "$(screen)" "project src"
+check "cd inside the same project does not change project" $? "$(screen | tail -6)"
+prompt "first in other"; sleep 3
+s=$(history)
+has "$s" "context: ~/other · new session" && has "$s" "[The user is now in src/" && has "$s" '$ ls  ('
+check "a prompt in another project switches the context" $? "$(tail -8 <<<"$s")"
+prompt "cd ~/proj"; sleep 0.3
+prompt "back home"; sleep 2
+s=$(history)
+has "$s" "context: ~/proj · resumed" && has "$s" "You said: back home"
+check "going back resumes the first project's conversation" $? "$(tail -8 <<<"$s")"
+
+echo "[10] markdown bold is drawn as bold"
+prompt "bold please"; sleep 1
+line=$(tmux capture-pane -e -t "$T" -p | grep "This is" | tail -1)
+plain=$(screen | grep "This is" | tail -1)
+[ "$plain" = 'This is very important and `a**b` stays; done.' ] && has "$line" $'\033[1mvery important' && has "$line" $'\033[1mdone'
+check "** markers become bold, code keeps them" $? "$plain | $(cat -v <<<"$line")"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

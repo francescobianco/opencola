@@ -26,6 +26,11 @@ type persister struct {
 
 func newPersister() *persister {
 	cwd, _ := os.Getwd()
+	return newPersisterIn(cwd)
+}
+
+// newPersisterIn keeps the conversation of the project in cwd.
+func newPersisterIn(cwd string) *persister {
 	key := session.Key(cwd)
 	return &persister{
 		cwd:      cwd,

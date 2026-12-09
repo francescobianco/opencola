@@ -57,11 +57,12 @@ type InputReader struct {
 
 	// For the continuous TUI, where the line is edited while the stream is
 	// written above it.
-	mu        sync.Mutex   // held while a key is handled
-	redraw    func()       // when set, renderLine asks the owner to lay the screen out
-	onEscape  func()       // a lone Esc (no menu open)
-	say       func(string) // informational output (completion matches)
-	cursorRow int          // where the cursor was left by the last render
+	mu        sync.Mutex    // held while a key is handled
+	redraw    func()        // when set, renderLine asks the owner to lay the screen out
+	onEscape  func()        // a lone Esc (no menu open)
+	say       func(string)  // informational output (completion matches)
+	cwd       func() string // the current directory, for cd completion
+	cursorRow int           // where the cursor was left by the last render
 	cursorCol int
 }
 
@@ -472,6 +473,14 @@ func (r *InputReader) fillSelectedModel() {
 
 func (r *InputReader) autocomplete() {
 	input := string(r.buffer[:r.cursorPos])
+	if strings.HasPrefix(input, "cd ") && r.cwd != nil {
+		completed, matches := completeDir(strings.TrimLeft(input[3:], " "), r.cwd())
+		r.setBuffer("cd " + completed)
+		if len(matches) > 1 {
+			r.showMatches(matches)
+		}
+		return
+	}
 	if !strings.HasPrefix(input, "/") {
 		for _, cmd := range plainCommands {
 			if strings.HasPrefix(cmd, strings.ToLower(input)) {

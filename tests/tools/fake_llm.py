@@ -83,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
         msgs = req.get("messages", [])
         last_user = next((m.get("content") or "" for m in reversed(msgs) if m["role"] == "user"), "")
         after_tool = msgs and msgs[-1]["role"] == "tool"
-        key = next((k for k in ("hello", "think", "tool", "long", "slow", "error") if k in last_user.lower()), "")
+        key = next((k for k in ("hello", "think", "tool", "long", "slow", "error", "bold") if k in last_user.lower()), "")
 
         if key == "error":
             return self.send_json({"error": {"message": "scripted failure"}}, 500)
@@ -101,6 +101,9 @@ class Handler(BaseHTTPRequestHandler):
             content = "The command printed two lines: tool-line-1 and tool-line-2. Done."
         elif key == "long":
             content = LONG
+        elif key == "bold":
+            # Markers split across chunks, as a tokenizer does.
+            content = ["This is ", "*", "*very", " important*", "* and ", "`a*", "*b`", " stays; ", "**done**", "."]
         elif key == "slow":
             content = "This answer arrives slowly, one word at a time, so the screen can be watched mid-stream."
             delay = 0.4
@@ -108,6 +111,8 @@ class Handler(BaseHTTPRequestHandler):
             content = "You said: " + last_user
 
         if not req.get("stream"):
+            if isinstance(content, list):
+                content = "".join(content)
             msg = {"role": "assistant", "content": content}
             return self.send_json({"choices": [{"message": msg, "finish_reason": "stop"}],
                                    "usage": {"prompt_tokens": 100, "completion_tokens": len(content.split())}})
@@ -127,7 +132,7 @@ class Handler(BaseHTTPRequestHandler):
             ev({"choices": [{"delta": {"reasoning_content": d}}]})
             n += 1
             time.sleep(delay)
-        for d in words(content):
+        for d in (content if isinstance(content, list) else words(content)):
             ev({"choices": [{"delta": {"content": d}}]})
             n += 1
             time.sleep(delay)

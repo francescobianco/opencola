@@ -41,16 +41,22 @@ var laneStyle = map[string]string{
 	"wait": "\033[38;5;178m", // amber
 	"fail": "\033[38;5;203m", // red
 	"done": "\033[38;5;71m",  // green
+	"path": "\033[38;5;180m", // sand
 	"user": "\033[1;97m",
 	"info": "\033[2m",
 }
 
 func runAgentMode(initialPrompt string, detect, resume bool) error {
+	// The context is the project around the starting directory; the process
+	// works from its root (see workdir.go).
+	startDir, _ := os.Getwd()
+	project := projectRoot(startDir)
+	_ = os.Chdir(project)
 	setup := resolveEndpoint(detect)
 	ag := agent.New(nil, defaultTools())
 	// The system prompt (environment card, project files) is computed in the
 	// background and set at the first prompt: startup stays instant.
-	go systemPrompt()
+	go systemPromptIn(project)
 
 	t := &TUI{
 		ag:          ag,
@@ -62,6 +68,9 @@ func runAgentMode(initialPrompt string, detect, resume bool) error {
 		input:       NewInputReader(),
 		spinnerDone: make(chan struct{}),
 		wake:        make(chan struct{}, 1),
+		cwd:         startDir,
+		project:     project,
+		promptDir:   project,
 		quit:        make(chan struct{}),
 	}
 	t.persist = newPersister()
@@ -87,8 +96,10 @@ func runAgentMode(initialPrompt string, detect, resume bool) error {
 	t.input.redraw = t.redrawHeld
 	t.input.onEscape = t.onEscape
 	t.input.say = t.sayHeld
+	t.input.cwd = t.workDir
 
 	t.renderInitialLayout(true)
+	t.eventMarked("path", prettyPath(startDir), prettyPath(startDir))
 	if resume {
 		t.resume()
 	}
@@ -152,7 +163,7 @@ func (t *TUI) renderInitialLayout(showBanner bool) {
 			banner = append(banner, wrapWords(text, getTerminalWidth()-1, 0)...)
 		}
 		banner[0] = strings.Replace(banner[0], "OpenCola", "\033[1;97mOpenCola\033[0m", 1)
-		t.scr.history = banner
+		t.scr.history = append(banner, "") // a blank row, then the log
 	}
 	t.fullRepaintLocked()
 }
@@ -300,7 +311,7 @@ func (t *TUI) writePanel(b *strings.Builder, rows []string, curRow, curCol int) 
 func (t *TUI) panelRows(width, height int) ([]string, int, int) {
 	var rows []string
 	if t.pending != "" {
-		rows = append(rows, styled(t.streamKind, t.pending))
+		rows = append(rows, t.pendingRow())
 	}
 	// Always a blank row above the input and one below it.
 	if queued := t.queueLines(width - 1); len(queued) > 0 {
@@ -332,7 +343,7 @@ func (t *TUI) queueLines(width int) []string {
 			lines = append(lines, fmt.Sprintf("  … and %d more queued", len(t.queue)-3))
 			break
 		}
-		lines = append(lines, truncateWidth("  queued: "+strings.Join(strings.Fields(q), " "), width))
+		lines = append(lines, truncateWidth("  queued: "+strings.Join(strings.Fields(q.text), " "), width))
 	}
 	return lines
 }
@@ -345,7 +356,11 @@ func (t *TUI) renderEventLog(message string) { t.event("info", message) }
 // event prints a timestamped line tagged with its lane (four letters:
 // user, task, tool, wait, fail, done, info); long lines continue
 // under the text.
-func (t *TUI) event(lane, message string) {
+func (t *TUI) event(lane, message string) { t.eventMarked(lane, message, "") }
+
+// eventMarked is event with one part of the message in evidence (the path
+// of a cd).
+func (t *TUI) eventMarked(lane, message, mark string) {
 	ts := time.Now().Format("15:04:05")
 	tag := fmt.Sprintf("%-4s", lane)
 	prefix := ts + " " + tag + " "
@@ -353,6 +368,9 @@ func (t *TUI) event(lane, message string) {
 	text := f.Write(prefix+message) + f.Flush()
 	text = strings.Replace(text, tag, laneStyle[lane]+tag+"\033[0m", 1)
 	text = "\033[2m" + ts + "\033[0m" + strings.TrimPrefix(text, ts)
+	if mark != "" { // only when the wrap left it whole on one line
+		text = strings.Replace(text, mark, "\033[1;97m"+mark+"\033[0m", 1)
+	}
 	t.print(text)
 }
 
@@ -371,8 +389,19 @@ func (t *TUI) sayText(text string) string {
 	return f.Write(text) + f.Flush()
 }
 
-// printBlock prints a whole answer that was not streamed.
-func (t *TUI) printBlock(text string) { t.say(text) }
+// printBlock prints a whole answer that was not streamed, with its bold.
+func (t *TUI) printBlock(text string) {
+	text = t.sayText(markdownText(text))
+	if text == "" {
+		return
+	}
+	open := false
+	var b strings.Builder
+	for _, l := range strings.Split(strings.TrimSuffix(text, "\r\n"), "\r\n") {
+		b.WriteString(renderBold(l, &open, 2) + "\n")
+	}
+	t.print(b.String())
+}
 
 // ---- editor and runner -----------------------------------------------------
 
@@ -437,8 +466,12 @@ func (t *TUI) submit(line string) {
 		t.clearScreen()
 		return
 	}
+	if arg, ok := cdArgument(line); ok { // navigation is immediate
+		t.changeDir(arg)
+		return
+	}
 	t.queueMu.Lock()
-	t.queue = append(t.queue, line)
+	t.queue = append(t.queue, queuedLine{text: line, dir: t.workDir()})
 	t.queueMu.Unlock()
 	t.relayout()
 	t.renderStatusBar()
@@ -447,6 +480,10 @@ func (t *TUI) submit(line string) {
 	default:
 	}
 }
+
+// queuedLine is a line waiting for the runner, with the directory it was
+// sent from (cd acts at once, the line later).
+type queuedLine struct{ text, dir string }
 
 // runner executes queued lines one at a time.
 func (t *TUI) runner() {
@@ -462,11 +499,11 @@ func (t *TUI) runner() {
 				t.queueMu.Unlock()
 				break
 			}
-			line := t.queue[0]
+			item := t.queue[0]
 			t.queue = t.queue[1:]
 			t.queueMu.Unlock()
 			t.relayout()
-			t.execute(line)
+			t.execute(item.text, item.dir)
 			select {
 			case <-t.quit:
 				return
@@ -477,10 +514,10 @@ func (t *TUI) runner() {
 }
 
 // execute runs one line: a command, or a prompt for the model.
-func (t *TUI) execute(line string) {
+func (t *TUI) execute(line, dir string) {
 	t.event("user", line)
-	if cmd, ok := shellCommand(line); ok {
-		t.runShell(cmd)
+	if cmd, ok := shellCommand(line, dir); ok {
+		t.runShell(cmd, dir)
 		t.renderStatusBar()
 		return
 	}
@@ -490,6 +527,10 @@ func (t *TUI) execute(line string) {
 		}
 		t.renderStatusBar()
 		return
+	}
+	// A prompt works in the project of the directory it was sent from.
+	if note := t.enterProject(dir); note != "" {
+		line = note + "\n\n" + line
 	}
 	t.runPrompt(line)
 }
@@ -501,7 +542,7 @@ func (t *TUI) runPrompt(line string) {
 	t.setPhase("starting")
 	started := time.Now()
 	if len(t.ag.Messages()) == 0 {
-		t.ag.SetSystemPrompt(systemPrompt())
+		t.ag.SetSystemPrompt(systemPromptIn(t.project))
 	}
 	line = t.withShellContext(line)
 	rec := t.transcriptWriter()

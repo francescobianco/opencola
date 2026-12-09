@@ -213,9 +213,9 @@ func (t *TUI) streamWrite(delta string, kind int) {
 	if t.flow == nil {
 		t.flow = newFlow(getTerminalWidth()-1, 0)
 	}
-	text := t.pending + t.flow.Write(delta)
+	text := t.pending + t.flow.Write(t.md.Write(delta))
 	if i := strings.LastIndex(text, "\r\n"); i >= 0 {
-		committed += styleLines(kind, text[:i])
+		committed += t.styleLines(kind, text[:i])
 		text = text[i+2:]
 	}
 	t.pending = text
@@ -224,13 +224,19 @@ func (t *TUI) streamWrite(delta string, kind int) {
 }
 
 // styleLines styles each line on its own (a style must not run across the
-// panel) and ends them.
-func styleLines(kind int, text string) string {
+// panel) and ends them; bold carries from line to line (t.mdOpen).
+func (t *TUI) styleLines(kind int, text string) string {
 	var b strings.Builder
 	for _, l := range strings.Split(text, "\r\n") {
-		b.WriteString(styled(kind, l) + "\n")
+		b.WriteString(styled(kind, renderBold(l, &t.mdOpen, kind)) + "\n")
 	}
 	return b.String()
+}
+
+// pendingRow is the line still being streamed, styled as it will be.
+func (t *TUI) pendingRow() string {
+	open := t.mdOpen // a copy: the line is not done
+	return styled(t.streamKind, renderBold(t.pending, &open, t.streamKind))
 }
 
 // closeBlockLocked ends the streamed block and returns its last lines, to
@@ -239,13 +245,14 @@ func (t *TUI) closeBlockLocked() string {
 	if t.flow == nil {
 		return ""
 	}
-	text := t.pending + t.flow.Flush()
+	text := t.pending + t.flow.Write(t.md.Flush()) + t.flow.Flush()
 	t.pending, t.flow = "", nil
 	text = strings.TrimSuffix(text, "\r\n")
+	defer func() { t.mdOpen = false }()
 	if text == "" {
 		return ""
 	}
-	return styleLines(t.streamKind, text)
+	return t.styleLines(t.streamKind, text)
 }
 
 // commitStreamLocked prints what the streamed block holds, ending it.
