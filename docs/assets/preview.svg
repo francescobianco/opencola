@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="560" viewBox="0 0 980 560" role="img" aria-label="OpenCola running a task against a local llama.cpp model">
+  <title>OpenCola: a session with a model on the same machine</title>
+  <defs>
+    <linearGradient id="glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b1726"/>
+      <stop offset="1" stop-color="#121117"/>
+    </linearGradient>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dy="8" result="b"/><feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <style>
+    text { font-family: "JetBrains Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 13.5px; white-space: pre; }
+    .ts   { fill: #6b6f7a; }
+    .user { fill: #ffffff; font-weight: 700; }
+    .task { fill: #5fafff; }
+    .tool { fill: #5fd7d7; }
+    .done { fill: #5faf5f; }
+    .path { fill: #d7af87; }
+    .txt  { fill: #d4d7de; }
+    .dim  { fill: #8a8f9a; }
+    .ans  { fill: #e8e8ec; }
+    .b    { font-weight: 700; fill: #ffffff; }
+    .bar  { fill: #bec8d2; }
+    .logo { fill: #ffffff; font-weight: 700; }
+    .live { fill: #ffffff; }
+  </style>
+
+  <g filter="url(#shadow)">
+    <rect x="20" y="16" width="940" height="524" rx="12" fill="url(#glow)" stroke="#2c2838"/>
+    <!-- title bar -->
+    <path d="M20 28a12 12 0 0 1 12-12h916a12 12 0 0 1 12 12v18H20z" fill="#221e2e"/>
+    <circle cx="42" cy="31" r="6" fill="#ff5f57"/>
+    <circle cx="62" cy="31" r="6" fill="#febc2e"/>
+    <circle cx="82" cy="31" r="6" fill="#28c840"/>
+    <text x="490" y="35" text-anchor="middle" class="dim" style="font-size:12px">~/code/webshop — opencola</text>
+  </g>
+
+  <!-- banner -->
+  <text x="40" y="76"><tspan class="b">OpenCola</tspan><tspan class="txt"> the coding agent for models on your machine</tspan></text>
+  <text x="40" y="96" class="dim">by Francesco Bianco</text>
+  <text x="40" y="116" class="dim">type /help for a list of commands</text>
+
+  <!-- session log -->
+  <text x="40" y="150"><tspan class="ts">10:42:07 </tspan><tspan class="user">user</tspan><tspan class="txt"> add a lint target to the Makefile and make sure it passes</tspan></text>
+  <text x="40" y="170"><tspan class="ts">10:42:07 </tspan><tspan class="task">task</tspan><tspan class="txt"> qwen2.5-coder-7b-instruct</tspan></text>
+  <text x="40" y="190"><tspan class="ts">10:42:08 </tspan><tspan class="tool">tool</tspan><tspan class="txt"> read_file  </tspan><tspan class="path">Makefile</tspan></text>
+  <text x="40" y="210"><tspan class="ts">10:42:08 </tspan><tspan class="tool">tool</tspan><tspan class="dim"> ↳ 21 lines · 0.0s · .PHONY: run build clean install</tspan></text>
+  <text x="40" y="230"><tspan class="ts">10:42:10 </tspan><tspan class="task">task</tspan><tspan class="txt"> step 2 · qwen2.5-coder-7b-instruct</tspan></text>
+  <text x="40" y="250"><tspan class="ts">10:42:13 </tspan><tspan class="tool">tool</tspan><tspan class="txt"> edit_file  </tspan><tspan class="path">Makefile</tspan></text>
+  <text x="40" y="270"><tspan class="ts">10:42:13 </tspan><tspan class="tool">tool</tspan><tspan class="dim"> ↳ 1 line · 0.0s · Makefile: +4 lines, syntax ok</tspan></text>
+  <text x="40" y="290"><tspan class="ts">10:42:14 </tspan><tspan class="task">task</tspan><tspan class="txt"> step 3 · qwen2.5-coder-7b-instruct</tspan></text>
+  <text x="40" y="310"><tspan class="ts">10:42:15 </tspan><tspan class="tool">tool</tspan><tspan class="txt"> exec  make lint</tspan></text>
+  <text x="40" y="330"><tspan class="ts">10:42:19 </tspan><tspan class="tool">tool</tspan><tspan class="dim"> ↳ 2 lines · 3.6s · go vet ./...</tspan></text>
+
+  <!-- streamed answer -->
+  <text x="40" y="362" class="ans">Added a <tspan class="b">lint</tspan> target that runs <tspan class="b">go vet</tspan> and <tspan class="b">gofmt -l</tspan>; it passes on the</text>
+  <text x="40" y="382" class="ans">current tree. Run it with <tspan class="b">make lint</tspan>.</text>
+
+  <text x="40" y="414"><tspan class="ts">10:42:21 </tspan><tspan class="done">done</tspan><tspan class="txt"> in 14.2s · 3 model calls · 386 tokens generated · last prompt 6.1k</tspan></text>
+  <text x="154" y="434" class="txt">(5.8k cached) · first token 0.3s · prefill 1840 tok/s · decode 28.4 tok/s</text>
+
+  <!-- input -->
+  <text x="40" y="474" class="txt">&gt; <tspan class="dim">▍</tspan></text>
+
+  <!-- status bar -->
+  <rect x="36" y="498" width="908" height="22" fill="#2d3741"/>
+  <rect x="36" y="498" width="142" height="22" fill="#5c2ea8"/>
+  <text x="44" y="514" class="logo">OpenCola v2.0.0</text>
+  <text x="188" y="513" class="bar" style="font-size:12px">Provider: llamacpp  Model: qwen2.5-coder-7b  Status: Connected  Context: 6.5k/32.8k 19%  28.4 tok/s</text>
+</svg>
