@@ -351,3 +351,34 @@ func TestExecDropsLeadingCdToItsDir(t *testing.T) {
 		}
 	}
 }
+
+// A relative path in a subdirectory, as the model writes it: the checker
+// runs in the file's directory and must still find the file (the Mac quest
+// got a false syntax error on every edit of src/lm.pl).
+func TestSyntaxCheckRelativePathInSubdir(t *testing.T) {
+	dir := t.TempDir()
+	old, _ := os.Getwd()
+	defer os.Chdir(old)
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, content string) string {
+		args, _ := json.Marshal(map[string]string{"path": path, "content": content})
+		out, err := WriteFileTool{}.Execute(context.Background(), string(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := write("src/ok.py", "x = 1\n"); strings.Contains(out, "OpenCola check") {
+		t.Errorf("false alarm: %q", out)
+	}
+	if out := write("src/bad.py", "def f(:\n"); !strings.Contains(out, "syntax error") || strings.Contains(out, "No such file") {
+		t.Errorf("bad file: %q", out)
+	}
+	if have("swipl") {
+		if out := write("src/ok.pl", "a(1).\nb(X) :- a(X).\n"); strings.Contains(out, "OpenCola check") {
+			t.Errorf("prolog false alarm: %q", out)
+		}
+	}
+}

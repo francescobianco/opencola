@@ -41,6 +41,12 @@ func have(name string) bool {
 // when the file parses, when there is no checker for it, or when the
 // checker is not installed; otherwise a note for the model.
 func CheckSyntax(ctx context.Context, path string) string {
+	// The checker runs in the file's directory (for includes relative to
+	// it), so the path must not be relative to ours: "src/lm.pl" checked
+	// from src/ would be src/src/lm.pl, and every check a false alarm.
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
 	ext := strings.ToLower(filepath.Ext(path))
 	var name string
 	var args []string
