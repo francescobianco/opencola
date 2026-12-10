@@ -89,8 +89,19 @@ and the inference engine share one computer.** Everything follows from that.
 [latest release](https://github.com/francescobianco/opencola/releases/latest)
 for Linux, macOS or Windows, on x86_64 or ARM64.
 
-<details open>
-<summary><b>Linux and macOS</b></summary>
+**One line, on Linux and macOS:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/francescobianco/opencola/main/install.sh | sh
+```
+
+The script picks the build for your system, verifies its checksum and installs
+`opencola` in `~/.local/bin`. Set `OPENCOLA_VERSION=v2.0.0` to pin a release, or
+`OPENCOLA_INSTALL_DIR` to install elsewhere. [Read it first](install.sh) if you
+prefer: it is short.
+
+<details>
+<summary><b>Linux and macOS, step by step</b></summary>
 
 ```bash
 OS=$(uname -s | tr A-Z a-z)                                   # linux or darwin
