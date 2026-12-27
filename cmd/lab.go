@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/francescobianco/opencola/config"
@@ -190,12 +191,12 @@ func labRun(exp lab.Experiment, args []string) error {
 	}
 	defer out.Close()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	enc := json.NewEncoder(out)
 	n := 0
 	fmt.Fprintf(os.Stderr, "%s on %s (%s)\n", exp.Name(), h.Model, h.Provider)
-	runErr := exp.Run(ctx, &lab.Env{Provider: prov, Log: os.Stderr, Record: func(trial any) error {
+	runErr := exp.Run(ctx, &lab.Env{Provider: prov, Dir: cwd, Log: os.Stderr, Record: func(trial any) error {
 		n++
 		return enc.Encode(trial)
 	}})

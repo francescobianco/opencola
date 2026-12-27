@@ -17,6 +17,8 @@ func TestApply(t *testing.T) {
 		{"span", "2|n - 1 => len(n)", "s = len(n)", ""},
 		{"span", "1|n - 1 => n + 1", "s = n + 1", ""}, // wrong line, unique text
 		{"char", "2|`n - 1` => `n + 1`", "s = n + 1", ""},
+		{"span", "2|n - 1|n + 1|</think>Because", "s = n + 1", ""},
+		{"span", "2|n - 1", "", "write LINE"},
 		{"span", "2|zz => n", "", "does not contain"},
 		{"span", "2|n - 1 => n - 1", "", "changes nothing"},
 		{"span", "3|r => x", "", "more than once"},
@@ -89,6 +91,36 @@ func TestAutoLoop(t *testing.T) {
 	}
 	if !strings.Contains(m.calls[1].Messages[3].Content, "Strategy invariant") {
 		t.Errorf("the strategy is not in the prompt: %q", m.calls[1].Messages[3].Content)
+	}
+}
+
+func TestAdaptiveChoosesOnlyAfterAFailure(t *testing.T) {
+	m := &script{t: t, replies: []string{"2|x - 1 => x * 1", "race span", "2|x - 1 => x + 1"}}
+	p := problem()
+	runs := 0
+	p.Analyses = map[string]Analysis{"race": func(context.Context, string) (string, error) { runs++; return "FINDING", nil }}
+	r, err := (&Loop{Model: m, Mode: Adaptive, MaxTurns: 3}).Run(context.Background(), p)
+	if err != nil || !r.Solved || len(r.Turns) != 2 || r.Turns[0].Strategy != "" || r.Turns[1].Strategy != "race" {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if strings.Contains(m.calls[0].Messages[1].Content, "Ways to look") {
+		t.Error("the menu is paid for before it is needed")
+	}
+	if last := m.calls[2].Messages[5].Content; runs != 1 || !strings.Contains(last, "FINDING") {
+		t.Errorf("analysis ran %d times, prompt %q", runs, last)
+	}
+	if r.Cost.Tests != 3 {
+		t.Errorf("%d tests", r.Cost.Tests)
+	}
+}
+
+func TestInformedSeesTheFindings(t *testing.T) {
+	m := &script{t: t, replies: []string{"2|x - 1 => x + 1"}}
+	p := problem()
+	p.Analyses = map[string]Analysis{"race": func(context.Context, string) (string, error) { return "FINDING", nil }}
+	r, err := (&Loop{Model: m, Mode: Informed, MaxTurns: 1}).Run(context.Background(), p)
+	if err != nil || !r.Solved || !strings.Contains(m.calls[0].Messages[1].Content, "FINDING") || strings.Contains(m.calls[0].Messages[1].Content, "Strategy ") {
+		t.Errorf("%+v, %v", r, err)
 	}
 }
 

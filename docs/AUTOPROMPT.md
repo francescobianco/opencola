@@ -45,13 +45,33 @@ so the agent can use it later; today only the lab does.
 | Notes | State |
 |---|---|
 | 2. Loop: observe, adapt, act, verify | built |
-| 3. Cognitive strategies | built as instructions in the context; no analysis (dataflow graph, symbolic engine) runs behind a name yet |
+| 3. Cognitive strategies | built as instructions in the context; four also run an analysis (see below) |
 | 4. Modelling strategies | `char`, `span`, `line`, `prune`; missing `ast`, `rename`, `template`, `ref`, `compose`, `select`, `param`, `macro`, `reorder`, `generate` |
 | 5. Dynamic context, `+ - ~` deltas | partly: each turn names one strategy and one form, which replace the previous ones |
 | 7. Action amplification | measured as tokens and seconds per solved problem |
-| 9. Total cost of the path | model time with prefill is recorded; test time is not |
+| 9. Total cost of the path | model time, prefill, number of tests and their time are recorded |
 | 11. Learning between problems | no; every run records its strategies and outcomes, which is the data it needs |
 | 12. Injection techniques | words and grammars; no soft prompts |
+
+## Strategies with an engine
+
+The first run showed that a strategy which is only a word does not help. A
+name can now run an analysis and put its findings in the context, so that it
+changes what the model knows, not how it is told to think:
+
+| Strategy | Finding |
+|---|---|
+| `race` | the shortest schedule found that breaks the program, step by step: thread, lines, shared state |
+| `boundary`, `invariant`, `verify` | a counterexample: the call that fails, its value, the expected value |
+
+The analyses belong to the problem (`Problem.Analyses`), not to the loop. The
+ones above are for the Python problems of the lab. `dataflow`, `symbolic` and
+an `ast` form are not built.
+
+Choosing a strategy costs a call and a menu in the prompt: in the first run
+`auto` made 80 calls where `direct` made 38, and read 13,510 uncached tokens
+against 5,320. The `adaptive` mode acts directly first and asks for a strategy
+only after a failure.
 
 ## Does it work?
 
@@ -66,9 +86,32 @@ proposed, in four arms:
 | `direct` | none | compact |
 | `rewrite` | none | the whole program again |
 
+More arms run on request (`--arms`):
+
+| Arm | |
+|---|---|
+| `adaptive` | direct first, a strategy only after a failure |
+| `engine` | `adaptive`, with the analyses |
+| `informed` | direct, with all the findings from the start and no choice |
+| `enumerate` | no model: one-character mutations in random order until the tests pass |
+
+`informed` separates the value of the information from that of choosing it.
+`enumerate` says what the model adds over blind search, when tests are cheap.
+
 `auto` against `direct` is the value of naming a strategy, `auto` against
 `random` the value of choosing it, and `direct` against `rewrite` the value of
 compact actions alone. Without these controls, a success of the loop could be
 credited to AutoPrompt when it belongs to the tests and the retries.
 
-Results are in [LAB.md](LAB.md).
+Results are in [LAB.md](LAB.md). An outside review of the first results, in
+Italian, is in [research/review-2026-12-27.it.md](research/review-2026-12-27.it.md);
+the adaptive mode, the analyses, the baseline and the `priming` experiment
+come from it.
+
+## Not built: cumulative actions
+
+The loop undoes every edit that does not pass all the tests. The notes want
+partial progress to be kept. That needs two things the lab does not have:
+problems with more than one defect, since with a single one no wrong edit is
+progress, and a measure of progress, such as the number of failing tests.
+

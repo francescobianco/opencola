@@ -34,7 +34,7 @@ type Experiment interface {
 }
 
 // All lists the experiments, oldest first.
-func All() []Experiment { return []Experiment{&OneToken{}, &AutoPrompt{}} }
+func All() []Experiment { return []Experiment{&OneToken{}, &AutoPrompt{}, &RealFiles{}, &Priming{}} }
 
 // Find returns the experiment called name, or nil.
 func Find(name string) Experiment {
@@ -49,6 +49,7 @@ func Find(name string) Experiment {
 // Env is what an experiment runs with.
 type Env struct {
 	Provider provider.Provider
+	Dir      string    // the project
 	Log      io.Writer // progress, for a person watching
 	Record   func(trial any) error
 }

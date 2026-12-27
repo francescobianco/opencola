@@ -130,6 +130,54 @@ This run tests strategies as words in the context. It says nothing yet about
 strategies that run an analysis. Next: harder and longer programs, and names
 with an engine behind them (`race` showing the schedule that fails).
 
+## real-files: compact actions on real source files
+
+On small programs compact edits repaired as much as rewriting, for a quarter
+of the tokens. A rewrite grows with the file and an edit does not, so the gap
+should widen on real files, if the model still finds the defect there.
+
+- **Files:** the Go files of the current project, 200 to 500 lines.
+- **Defects:** mutation testing. One operator or number is changed at random,
+  and kept only if the program compiles and the project's own tests fail on it
+  twice. Nobody picks the defects.
+- **The model sees** the file, the output of the tests and the source of the
+  failing test, the same in both arms.
+- **Arms:** `direct` (one compact edit per turn) and `rewrite` (the whole file).
+  Both start with the engine's cache off, and reuse it from the second call.
+- **Safety:** damaged programs and the model's code run in a bubblewrap sandbox,
+  without network or home directory, on a temporary copy of the project.
+
+A full run takes hours: rewriting a file of 330 lines took 5 minutes for one
+turn. Use `--files 2`, `--only <path>` or `--turns 1` for a quick look.
+
+### 2026-12-27: stopped after 2 of 14 defects
+
+Data: `.opencola/lab/real-files/2026-12-27T02-37-46.jsonl`. Too few to conclude
+anything; they show the size of the costs.
+
+| file | lines | `direct` | `rewrite` |
+|---|---|---|---|
+| `quest/control.go` | 234 | solved, 16 tokens, 28 s | solved, 2046 tokens, 144 s |
+| `ocp/hub.go` | 330 | not solved in 3 turns, 384 tokens, 69 s | solved, 4483 tokens, 299 s |
+
+`priming`, the `adaptive`, `engine` and `informed` arms and the `enumerate`
+baseline are built and tested, but have not been run on a model yet.
+
+## priming: preparatory tokens before a decision
+
+In the reasoning run, `conc-mutex` and `conc-seqlock` were wrong as a bare
+letter and right as `ANSWER: D`, five tokens with no reasoning in them. Four
+things differed at once: the prefix, the wording of the prompt, the grammar,
+and luck (one position only). `priming` separates them.
+
+The harness writes the start of the model's reply and reads the probabilities
+of the next token. Nine prefixes (none, four with a meaning, random words,
+meaningless symbols) and two prompt wordings are asked at all four positions.
+One suspect is the grammar itself: it allowed only a bare `A`, while after a
+colon the natural token is ` A`, with a space, which is a different token. So
+each distribution is read three ways: bare letters, letters with or without a
+space, and all tokens.
+
 ## Adding an experiment
 
 Implement `lab.Experiment` (name, summary, about, flags, run, report) in a new

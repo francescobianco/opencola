@@ -9,6 +9,7 @@ package autoprompt
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -65,19 +66,28 @@ func findForm(name string) (Form, bool) {
 	return Form{}, false
 }
 
-// actionGrammar accepts one action of the form on a program of n lines.
-func (f Form) actionGrammar(n int) string {
-	lines := make([]string, n)
-	for i := range lines {
-		lines[i] = fmt.Sprintf(`"%d"`, i+1)
-	}
+// actionGrammar accepts one action of the form on a program of n lines. With
+// noQuotes the text has no backticks: models like to quote code with them,
+// and they are never part of a Python 3 program.
+func (f Form) actionGrammar(n int, noQuotes bool) string {
 	g := "root ::= num"
 	if f.grammar != "" {
-		// No backticks: models like to quote code with them, and they are
-		// never part of a Python 3 program.
-		g += " " + f.grammar + "\ntext ::= [^\\n`]+"
+		class := `[^\n]`
+		if noQuotes {
+			class = "[^\\n`]"
+		}
+		g += " " + f.grammar + "\ntext ::= " + class + "+"
 	}
-	return g + "\nnum ::= " + strings.Join(lines, " | ")
+	// A long program needs no list of its lines: Apply checks the number.
+	num := "[1-9]" + strings.Repeat(" [0-9]?", len(strconv.Itoa(n))-1)
+	if n < 100 {
+		lines := make([]string, n)
+		for i := range lines {
+			lines[i] = fmt.Sprintf(`"%d"`, i+1)
+		}
+		num = strings.Join(lines, " | ")
+	}
+	return g + "\nnum ::= " + num
 }
 
 // choiceGrammar accepts a strategy and a form: "invariant char".

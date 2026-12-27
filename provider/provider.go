@@ -149,6 +149,25 @@ type Completer interface {
 	Complete(ctx context.Context, req CompletionRequest) (CompletionResult, error)
 }
 
+// RawRequest continues a text exactly as given, without a chat template.
+type RawRequest struct {
+	Prompt      string
+	MaxTokens   int
+	Grammar     string
+	TopLogprobs int
+	NoCache     bool
+}
+
+// RawCompleter is implemented by providers that give access to the text the
+// model really sees (llama.cpp): experiments use it to put words in the
+// model's mouth and read what it would say next.
+type RawCompleter interface {
+	// ApplyTemplate renders a conversation up to the start of the reply.
+	ApplyTemplate(ctx context.Context, messages []Message, disableThinking bool) (string, error)
+	// CompleteRaw continues a text at temperature 0.
+	CompleteRaw(ctx context.Context, req RawRequest) (CompletionResult, error)
+}
+
 // Tunable is implemented by providers whose sampling for streamed chats can
 // be adjusted at run time.
 type Tunable interface {

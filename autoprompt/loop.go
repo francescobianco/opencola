@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math/rand"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/francescobianco/opencola/provider"
 )
@@ -15,19 +17,34 @@ import (
 type Mode string
 
 const (
-	Auto    Mode = "auto"    // the model, at every turn
-	Random  Mode = "random"  // chance: does the choice matter?
-	Direct  Mode = "direct"  // nobody: compact actions, no strategy
-	Rewrite Mode = "rewrite" // no strategy and no compact action: the whole program again
+	Auto   Mode = "auto"   // the model, at every turn
+	Random Mode = "random" // chance: does the choice matter?
+	Direct Mode = "direct" // nobody: compact actions, no strategy
+	// Adaptive acts directly first, and has the model choose a strategy only
+	// after a failure: a strategy costs a call, and most problems need none.
+	Adaptive Mode = "adaptive"
+	// Informed has no strategy either, but gets the output of every analysis
+	// at the start: it tells the value of the information from that of the
+	// choice.
+	Informed Mode = "informed"
+	Rewrite  Mode = "rewrite" // no strategy and no compact action: the whole program again
 )
 
 // Problem is a program to repair and the way to check a repair.
 type Problem struct {
-	Purpose string
-	Code    string
+	Language string // default Python
+	Purpose  string
+	Code     string
 	// Check runs the tests: ok, or a short account of the failure.
 	Check func(ctx context.Context, code string) (ok bool, failure string, err error)
+	// Analyses gives strategies an engine: when the model names one of these,
+	// the analysis runs and its findings go in the context, not just a hint.
+	// An empty finding means the analysis has nothing to say.
+	Analyses map[string]Analysis
 }
+
+// Analysis examines a program that fails its tests.
+type Analysis func(ctx context.Context, code string) (string, error)
 
 // Turn is one iteration of the loop.
 type Turn struct {
@@ -44,7 +61,10 @@ type Cost struct {
 	Prompt    int     `json:"prompt_tokens"`
 	Cached    int     `json:"cached_tokens"`
 	Generated int     `json:"generated_tokens"`
+	PrefillS  float64 `json:"prefill_s"` // as reported by the engine
 	ModelS    float64 `json:"model_s"`
+	Tests     int     `json:"tests"`   // times the tests ran
+	CheckS    float64 `json:"check_s"` // tests and analyses
 }
 
 // Result is the outcome of a run.
@@ -61,14 +81,24 @@ type Loop struct {
 	Mode     Mode
 	MaxTurns int
 	Rand     *rand.Rand // for Random
+	// ColdStart makes the first call ignore the engine's cache, so that a
+	// measurement does not profit from the one before it.
+	ColdStart bool
+	// RewriteTokens caps a whole program (default 700).
+	RewriteTokens int
 }
 
-const system = "You repair Python programs. A program has a small defect. You work in short turns and never explain: reply only with what is asked."
+const system = "You repair %s programs. A program has a small defect. You work in short turns and never explain: reply only with what is asked."
 
 const rewriteTokens = 700
 
 type session struct {
 	*Loop
+	problem  Problem
+	code     string
+	turn     int
+	menuSeen bool
+	findings map[string]string // analyses already run
 	messages []provider.Message
 	res      Result
 }
@@ -77,6 +107,16 @@ type session struct {
 // the original program: a failed edit is undone. The conversation only grows,
 // so the engine reuses its cache and pays for the new lines alone.
 func (l *Loop) Run(ctx context.Context, p Problem) (Result, error) {
+	var s *session
+	check := p.Check
+	p.Check = func(ctx context.Context, code string) (bool, string, error) {
+		start := time.Now()
+		ok, failure, err := check(ctx, code)
+		s.res.Cost.Tests++
+		s.res.Cost.CheckS += time.Since(start).Seconds()
+		return ok, failure, err
+	}
+	s = &session{Loop: l, findings: map[string]string{}}
 	ok, failure, err := p.Check(ctx, p.Code)
 	if err != nil {
 		return Result{}, err
@@ -84,20 +124,35 @@ func (l *Loop) Run(ctx context.Context, p Problem) (Result, error) {
 	if ok {
 		return Result{}, errors.New("the program already passes its tests")
 	}
-	s := &session{Loop: l, messages: []provider.Message{{Role: "system", Content: system}}}
-	code := strings.TrimRight(p.Code, "\n")
-	news := fmt.Sprintf("Purpose: %s\n\n%s\nThe tests fail: %s\n\n", p.Purpose, numbered(code), failure)
-	if l.Mode == Auto {
-		news += menu() + "\n"
+	if p.Language == "" {
+		p.Language = "Python"
 	}
-	tried := map[string]bool{}
+	if l.RewriteTokens == 0 {
+		l.RewriteTokens = rewriteTokens
+	}
+	s.messages = []provider.Message{{Role: "system", Content: fmt.Sprintf(system, p.Language)}}
+	code := strings.TrimRight(p.Code, "\n")
+	s.problem, s.code = p, code
+	news := fmt.Sprintf("Purpose: %s\n\n%s\nThe tests fail: %s\n\n", p.Purpose, numbered(code), failure)
+	if l.Mode == Informed {
+		for _, x := range Strategies { // in a fixed order
+			found, err := s.analyze(ctx, x.Name)
+			if err != nil {
+				return s.res, err
+			}
+			if found != "" && !strings.Contains(news, found) {
+				news += found + "\n\n"
+			}
+		}
+	}
+	tried := map[string]bool{code: true}
 
-	for range l.MaxTurns {
+	for s.turn = range l.MaxTurns {
 		var t Turn
 		var next string
 		var reject error
 		if l.Mode == Rewrite {
-			reply, err := s.ask(ctx, news+"Write the whole corrected program, code only.", "", rewriteTokens)
+			reply, err := s.ask(ctx, news+"Write the whole corrected program, code only.", "", l.RewriteTokens)
 			if err != nil {
 				return s.res, err
 			}
@@ -108,7 +163,7 @@ func (l *Loop) Run(ctx context.Context, p Problem) (Result, error) {
 			if err != nil {
 				return s.res, err
 			}
-			reply, err := s.ask(ctx, news+"Now "+form.Hint+".", form.actionGrammar(strings.Count(code, "\n")+1), 64)
+			reply, err := s.ask(ctx, news+"Now "+form.Hint+".", form.actionGrammar(strings.Count(code, "\n")+1, p.Language == "Python"), 128)
 			if err != nil {
 				return s.res, err
 			}
@@ -147,13 +202,23 @@ func (l *Loop) Run(ctx context.Context, p Problem) (Result, error) {
 // and leaves in news what the model must be told before it acts.
 func (s *session) strategy(ctx context.Context, t *Turn, news *string) (Form, error) {
 	look, form := Strategy{}, Forms[1] // span: any small edit can be written with it
-	switch s.Mode {
-	case Direct:
+	mode := s.Mode
+	if mode == Adaptive {
+		if mode = Auto; s.turn == 0 {
+			mode = Direct
+		}
+	}
+	switch mode {
+	case Direct, Informed:
 		t.Form = form.Name
 		return form, nil
 	case Random:
 		look = Strategies[s.Rand.Intn(len(Strategies))]
 	case Auto:
+		if !s.menuSeen {
+			*news += menu() + "\n"
+			s.menuSeen = true
+		}
 		reply, err := s.ask(ctx, *news+"Choose one way to look and one form of edit, for example: "+Strategies[0].Name+" "+Forms[1].Name, choiceGrammar(), 12)
 		if err != nil {
 			return form, err
@@ -173,7 +238,31 @@ func (s *session) strategy(ctx context.Context, t *Turn, news *string) (Form, er
 	}
 	t.Strategy, t.Form = look.Name, form.Name
 	*news += "Strategy " + look.Name + ": " + look.Hint + ".\n"
+	found, err := s.analyze(ctx, look.Name)
+	if err != nil {
+		return form, err
+	}
+	if found != "" {
+		*news += found + "\n"
+	}
 	return form, nil
+}
+
+// analyze runs the analysis behind a strategy, once per problem: every turn
+// starts from the same program, so the findings do not change.
+func (s *session) analyze(ctx context.Context, name string) (string, error) {
+	f := s.problem.Analyses[name]
+	if f == nil {
+		return "", nil
+	}
+	if found, ok := s.findings[name]; ok {
+		return found, nil
+	}
+	start := time.Now()
+	found, err := f(ctx, s.problem.Code)
+	s.res.Cost.CheckS += time.Since(start).Seconds()
+	s.findings[name] = found
+	return found, err
 }
 
 // ask adds a user message, gets the reply and keeps both.
@@ -182,6 +271,7 @@ func (s *session) ask(ctx context.Context, text, grammar string, maxTokens int) 
 	zero := 0.0
 	r, err := s.Model.Complete(ctx, provider.CompletionRequest{
 		Messages: s.messages, MaxTokens: maxTokens, Temperature: &zero, Grammar: grammar, DisableThinking: true,
+		NoCache: s.ColdStart && s.res.Cost.Calls == 0,
 	})
 	if err != nil {
 		return "", err
@@ -193,13 +283,18 @@ func (s *session) ask(ctx context.Context, text, grammar string, maxTokens int) 
 	c.Cached += r.Usage.CachedTokens
 	c.Generated += r.Usage.CompletionTokens
 	c.ModelS += r.Duration
+	if r.Usage.PromptPerSecond > 0 {
+		c.PrefillS += float64(r.Usage.PromptTokens-r.Usage.CachedTokens) / r.Usage.PromptPerSecond
+	}
 	return r.Text, nil
 }
 
 func numbered(code string) string {
 	var b strings.Builder
-	for i, l := range strings.Split(code, "\n") {
-		fmt.Fprintf(&b, "%2d  %s\n", i+1, l)
+	lines := strings.Split(code, "\n")
+	width := max(2, len(strconv.Itoa(len(lines))))
+	for i, l := range lines {
+		fmt.Fprintf(&b, "%*d  %s\n", width, i+1, l)
 	}
 	return b.String()
 }

@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/rand"
 	"os/exec"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -50,13 +51,23 @@ Method      The programs of the one-token experiment, with no edits proposed:
             direct   the same compact edits, no strategy: does naming one help?
             rewrite  the whole corrected program at every turn: the usual way
 
+            and, when asked for with --arms:
+            adaptive   direct first; a strategy only after a failure
+            engine     adaptive, and some names run an analysis: race shows a
+                       schedule that breaks the program; boundary, invariant
+                       and verify show a counterexample with its values
+            informed   direct, with the output of those analyses from the start
+            enumerate  no model: one-character mutations in random order until
+                       the tests pass
+
 Reading it  auto against direct is the value of AutoPrompt; auto against random
             the value of choosing; direct against rewrite the value of compact
-            actions alone. Arms are compared problem by problem.
+            actions alone; informed against direct the value of the analyses. Arms are compared problem by problem.
 
 Limits      One run per problem at temperature 0; small programs with a single
-            defect, which favour compact edits. The strategies are words in the
-            context: no analysis runs behind them yet.
+            defect, which favour compact edits. In auto and random the strategies
+            are only words in the context. enumerate knows that the defect is
+            one character; the model is only told that it is small.
 
 Needs       python3, and an engine with grammars (llama.cpp).`
 }
@@ -76,7 +87,7 @@ type autoTrial struct {
 	autoprompt.Result
 }
 
-var autoArms = []string{"auto", "random", "direct", "rewrite"}
+var autoArms = []string{"auto", "random", "direct", "rewrite", "adaptive", "engine", "informed", "enumerate"}
 
 func (a *AutoPrompt) Run(ctx context.Context, env *Env) error {
 	comp, ok := env.Provider.(provider.Completer)
@@ -106,8 +117,21 @@ func (a *AutoPrompt) Run(ctx context.Context, env *Env) error {
 	rng.Shuffle(len(jobs), func(i, j int) { jobs[i], jobs[j] = jobs[j], jobs[i] })
 	for i, j := range jobs {
 		loop := &autoprompt.Loop{Model: comp, Mode: autoprompt.Mode(j.arm), MaxTurns: a.turns, Rand: rng}
-		res, err := loop.Run(ctx, autoprompt.Problem{Purpose: j.p.Task, Code: j.p.Code,
-			Check: func(ctx context.Context, code string) (bool, string, error) { return j.p.check(ctx, python, code) }})
+		p := autoprompt.Problem{Purpose: j.p.Task, Code: j.p.Code,
+			Check: func(ctx context.Context, code string) (bool, string, error) { return j.p.check(ctx, python, code) }}
+		if j.arm == "engine" || j.arm == "informed" {
+			p.Analyses = j.p.analyses(python)
+		}
+		if j.arm == "engine" {
+			loop.Mode = autoprompt.Adaptive
+		}
+		var res autoprompt.Result
+		var err error
+		if j.arm == "enumerate" {
+			res, err = enumerate(ctx, charMutations(j.p.Code), a.seed, max(1, runtime.NumCPU()/3), func(ctx context.Context, code string) (bool, error) { return j.p.passes(ctx, python, code) })
+		} else {
+			res, err = loop.Run(ctx, p)
+		}
 		if err != nil {
 			return fmt.Errorf("%s, %s: %w", j.arm, j.p.ID, err)
 		}
@@ -150,7 +174,7 @@ func (a *AutoPrompt) Report(w io.Writer, run RunFile) error {
 			fmt.Fprintf(tw, "\t%s", levelNames[l])
 		}
 	}
-	fmt.Fprintln(tw, "\t1st turn\ttokens/solved\tmodel s/solved\tcached")
+	fmt.Fprintln(tw, "\t1st turn\ttokens/solved\tmodel s/solved\ttests/solved\tcached")
 	for _, arm := range autoArms {
 		ts := by[arm]
 		if len(ts) == 0 {
@@ -164,6 +188,7 @@ func (a *AutoPrompt) Report(w io.Writer, run RunFile) error {
 			c.Cached += t.Cost.Cached
 			c.Generated += t.Cost.Generated
 			c.ModelS += t.Cost.ModelS
+			c.Tests += t.Cost.Tests
 			n := perLevel[t.Level]
 			n[1]++
 			if t.Solved {
@@ -187,7 +212,7 @@ func (a *AutoPrompt) Report(w io.Writer, run RunFile) error {
 			}
 			return fmt.Sprintf(format, x/float64(solved))
 		}
-		fmt.Fprintf(tw, "\t%d\t%s\t%s\t%.0f%%\n", first, per(float64(c.Generated), "%.0f"), per(c.ModelS, "%.1f"), 100*float64(c.Cached)/float64(max(1, c.Prompt)))
+		fmt.Fprintf(tw, "\t%d\t%s\t%s\t%s\t%.0f%%\n", first, per(float64(c.Generated), "%.0f"), per(c.ModelS, "%.1f"), per(float64(c.Tests), "%.1f"), 100*float64(c.Cached)/float64(max(1, c.Prompt)))
 	}
 	tw.Flush()
 	fmt.Fprintln(w, "\n  tokens and seconds count the failures too: the whole cost, divided by the problems solved")
@@ -198,6 +223,11 @@ func (a *AutoPrompt) Report(w io.Writer, run RunFile) error {
 		{"auto", "random", "choosing it"},
 		{"direct", "rewrite", "compact actions"},
 		{"auto", "rewrite", "AutoPrompt against the usual way"},
+		{"adaptive", "direct", "a strategy after a failure"},
+		{"engine", "adaptive", "strategies that run an analysis"},
+		{"engine", "direct", "both"},
+		{"informed", "direct", "the analyses, without choosing"},
+		{"direct", "enumerate", "the model against blind search"},
 	} {
 		var wins, losses, both int
 		for id, x := range by[pair[0]] {
@@ -218,10 +248,17 @@ func (a *AutoPrompt) Report(w io.Writer, run RunFile) error {
 		}
 	}
 
-	if ts := by["auto"]; len(ts) > 0 {
+	for _, arm := range []string{"auto", "adaptive", "engine"} {
+		ts := by[arm]
+		if len(ts) == 0 {
+			continue
+		}
 		used, won := map[string]int{}, map[string]int{}
 		for _, t := range ts {
 			for _, turn := range t.Turns {
+				if turn.Strategy == "" {
+					continue
+				}
 				for _, k := range []string{turn.Strategy, "form " + turn.Form} {
 					used[k]++
 					if turn.Outcome == "solved" {
@@ -240,7 +277,7 @@ func (a *AutoPrompt) Report(w io.Writer, run RunFile) error {
 			}
 			return names[i] < names[j]
 		})
-		fmt.Fprintln(w, "\nWhat the model chose (turns that solved / turns)")
+		fmt.Fprintf(w, "\nWhat the model chose in %s (turns that solved / turns)\n", arm)
 		for _, k := range names {
 			fmt.Fprintf(w, "  %-16s %d/%d\n", k, won[k], used[k])
 		}

@@ -348,6 +348,32 @@ func (g *Gate) Complete(ctx context.Context, req provider.CompletionRequest) (pr
 	return res, err
 }
 
+func (g *Gate) ApplyTemplate(ctx context.Context, msgs []provider.Message, disableThinking bool) (string, error) {
+	if r, ok := g.inner.(provider.RawCompleter); ok {
+		return r.ApplyTemplate(ctx, msgs, disableThinking)
+	}
+	return "", errors.New("raw completions not supported")
+}
+
+func (g *Gate) CompleteRaw(ctx context.Context, req provider.RawRequest) (provider.CompletionResult, error) {
+	r, ok := g.inner.(provider.RawCompleter)
+	if !ok {
+		return provider.CompletionResult{}, errors.New("raw completions not supported")
+	}
+	c, err := g.acquire(ctx)
+	if err != nil {
+		return provider.CompletionResult{}, err
+	}
+	defer c.release()
+	res, err := r.CompleteRaw(ctx, req)
+	c.err = err
+	c.update(func(t *Ticket) {
+		t.Generated = res.Usage.CompletionTokens
+		t.PromptTotal, t.PromptCached, t.PromptDone = res.Usage.PromptTokens, res.Usage.CachedTokens, res.Usage.PromptTokens
+	})
+	return res, err
+}
+
 func (g *Gate) ContextSize(ctx context.Context) (int, error) {
 	if e, ok := g.inner.(provider.Engine); ok {
 		return e.ContextSize(ctx)

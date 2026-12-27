@@ -570,6 +570,76 @@ func (p *OpenAIProvider) slotAction(ctx context.Context, slot int, action, filen
 	return nil
 }
 
+// ApplyTemplate renders messages with the chat template of a llama.cpp server.
+func (p *OpenAIProvider) ApplyTemplate(ctx context.Context, messages []Message, disableThinking bool) (string, error) {
+	req := map[string]any{"messages": toWireMessages(messages)}
+	if disableThinking {
+		req["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+	}
+	var out struct {
+		Prompt string `json:"prompt"`
+	}
+	if err := p.postRoot(ctx, "/apply-template", req, &out); err != nil {
+		return "", err
+	}
+	return out.Prompt, nil
+}
+
+// CompleteRaw continues a text with a llama.cpp server's /completion.
+func (p *OpenAIProvider) CompleteRaw(ctx context.Context, r RawRequest) (CompletionResult, error) {
+	req := map[string]any{"prompt": r.Prompt, "n_predict": r.MaxTokens, "temperature": 0, "cache_prompt": !r.NoCache}
+	if r.Grammar != "" {
+		req["grammar"] = r.Grammar
+	}
+	if r.TopLogprobs > 0 {
+		req["n_probs"] = r.TopLogprobs
+	}
+	var out struct {
+		Content string `json:"content"`
+		Probs   []struct {
+			wireLogprob
+			TopLogprobs []wireLogprob `json:"top_logprobs"`
+		} `json:"completion_probabilities"`
+		Timings *wireTimings `json:"timings"`
+	}
+	start := time.Now()
+	if err := p.postRoot(ctx, "/completion", req, &out); err != nil {
+		return CompletionResult{}, err
+	}
+	res := CompletionResult{Text: out.Content, Duration: time.Since(start).Seconds()}
+	applyUsage(&res.Usage, nil, out.Timings)
+	for _, t := range out.Probs {
+		tl := TokenLogprob{Token: t.Token, Logprob: t.Logprob, Alternatives: map[string]float64{}}
+		for _, alt := range t.TopLogprobs {
+			tl.Alternatives[alt.Token] = alt.Logprob
+		}
+		res.Tokens = append(res.Tokens, tl)
+	}
+	return res, nil
+}
+
+// postRoot posts JSON to an endpoint of the engine outside /v1.
+func (p *OpenAIProvider) postRoot(ctx context.Context, path string, in, out any) error {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.rootURL()+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return httpError(path, resp)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
 // Tokenize counts tokens with a llama.cpp server's own tokenizer.
 func (p *OpenAIProvider) Tokenize(ctx context.Context, text string) (int, error) {
 	body, _ := json.Marshal(map[string]string{"content": text})

@@ -407,7 +407,7 @@ func (o *OneToken) ask(ctx context.Context, comp provider.Completer, c oneTokenC
 	if c.arm == "think" {
 		req.Messages[0].Content = thinkSystem
 		// The choice prompt ends by asking for the letter alone.
-		req.Messages[1].Content = strings.TrimSuffix(c.prompt, "Answer with one letter.") + "Reason briefly, then write ANSWER: and the letter."
+		req.Messages[1].Content = reasonPrompt(c.prompt)
 		req.MaxTokens, req.Grammar, req.TopLogprobs = o.think, "", 0
 	}
 	res, err := comp.Complete(ctx, req)
@@ -439,6 +439,12 @@ func (o *OneToken) ask(ctx context.Context, comp provider.Completer, c oneTokenC
 	}
 	t.OK = idx == c.right
 	return t, nil
+}
+
+// reasonPrompt replaces the end of a choice prompt, which asks for the letter
+// alone.
+func reasonPrompt(prompt string) string {
+	return strings.TrimSuffix(prompt, "Answer with one letter.") + "Reason briefly, then write ANSWER: and the letter."
 }
 
 func letter(i int) string { return string(rune('A' + i)) }

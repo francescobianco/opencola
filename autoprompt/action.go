@@ -16,7 +16,6 @@ func Apply(code string, f Form, action string) (string, error) {
 		return "", fmt.Errorf("%q is not a line number", num)
 	}
 	line := lines[n-1]
-	rest = strings.ReplaceAll(rest, "`", "") // Markdown quoting, on engines without grammars
 	switch f.Name {
 	case "prune":
 		return strings.Join(append(lines[:n-1:n-1], lines[n:]...), "\n"), nil
@@ -25,8 +24,14 @@ func Apply(code string, f Form, action string) (string, error) {
 		lines[n-1] = indent + strings.TrimSpace(rest)
 	case "char", "span":
 		old, repl, ok := strings.Cut(rest, " => ")
+		if !ok {
+			old, repl, ok = barSeparated(code, rest)
+		}
 		if !ok || old == "" {
 			return "", fmt.Errorf("write LINE|OLD => NEW")
+		}
+		if !strings.Contains(code, old) {
+			old, repl = unquote(old), unquote(repl)
 		}
 		// Small models copy text better than they count lines: a piece that
 		// occurs once in the program says by itself where it is.
@@ -52,6 +57,27 @@ func Apply(code string, f Form, action string) (string, error) {
 		return "", fmt.Errorf("the edit changes nothing")
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// barSeparated reads OLD|NEW, which models write for OLD => NEW after
+// LINE|OLD. OLD must occur once in the program, so a bar that belongs to the
+// code is not taken for the separator.
+func barSeparated(code, s string) (old, repl string, ok bool) {
+	s, _, _ = strings.Cut(s, "</think>") // some models ramble on after the edit
+	for i := range len(s) {
+		if s[i] == '|' && strings.Count(code, s[:i]) == 1 {
+			return s[:i], strings.TrimSuffix(s[i+1:], "|"), true
+		}
+	}
+	return "", "", false
+}
+
+// unquote removes the backticks a model puts around code in Markdown.
+func unquote(s string) string {
+	if len(s) > 2 && s[0] == '`' && s[len(s)-1] == '`' {
+		return s[1 : len(s)-1]
+	}
+	return s
 }
 
 func oneCharApart(a, b string) bool {
