@@ -18,6 +18,8 @@ func TestApply(t *testing.T) {
 		{"span", "1|n - 1 => n + 1", "s = n + 1", ""}, // wrong line, unique text
 		{"char", "2|`n - 1` => `n + 1`", "s = n + 1", ""},
 		{"span", "2|n - 1|n + 1|</think>Because", "s = n + 1", ""},
+		{"span", "2|n - 1|n + 1|`  `  `", "s = n + 1", ""},
+		{"span", "2|n - 1|n || 1|`", "s = n || 1", ""},
 		{"span", "2|n - 1", "", "write LINE"},
 		{"span", "2|zz => n", "", "does not contain"},
 		{"span", "2|n - 1 => n - 1", "", "changes nothing"},

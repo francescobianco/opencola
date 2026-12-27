@@ -160,6 +160,10 @@ anything; they show the size of the costs.
 | `quest/control.go` | 234 | solved, 16 tokens, 28 s | solved, 2046 tokens, 144 s |
 | `ocp/hub.go` | 330 | not solved in 3 turns, 384 tokens, 69 s | solved, 4483 tokens, 299 s |
 
+The failure on `ocp/hub.go` is the harness's, not the model's: its first edit
+was the right one, `err != nil` to `err == nil`, followed by noise that the
+engine pasted into the file. The engine now drops it; the run predates that.
+
 `priming`, the `adaptive`, `engine` and `informed` arms and the `enumerate`
 baseline are built and tested, but have not been run on a model yet.
 

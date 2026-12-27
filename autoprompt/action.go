@@ -66,7 +66,21 @@ func barSeparated(code, s string) (old, repl string, ok bool) {
 	s, _, _ = strings.Cut(s, "</think>") // some models ramble on after the edit
 	for i := range len(s) {
 		if s[i] == '|' && strings.Count(code, s[:i]) == 1 {
-			return s[:i], strings.TrimSuffix(s[i+1:], "|"), true
+			repl = s[i+1:]
+			// A single bar closes NEW; what follows is noise. A double one
+			// is an operator.
+			for j := 0; j < len(repl); j++ {
+				if repl[j] != '|' {
+					continue
+				}
+				if j+1 < len(repl) && repl[j+1] == '|' {
+					j++
+					continue
+				}
+				repl = repl[:j]
+				break
+			}
+			return s[:i], repl, true
 		}
 	}
 	return "", "", false
