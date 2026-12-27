@@ -53,6 +53,26 @@ are graded by hand. Classic algorithms may be remembered rather than
 understood. With 6 problems per level the intervals are wide: read a run as
 an indication, not as proof.
 
+### 2026-12-27: Qwen4-35B-A3B (yoga), 96 trials
+
+Prompts of 456 tokens, 4 rotations. Data:
+`.opencola/lab/one-token/2026-12-27T01-46-39.jsonl`.
+
+| level | accuracy | 95% interval | solved at every rotation | time | cost against level 1 |
+|---|---|---|---|---|---|
+| 1 syntax | 100% | 61-100% | 6/6 | 4.30 s | |
+| 2 local logic | 96% | 56-100% | 5/6 | 4.27 s | x0.993 (0.974-1.011) |
+| 3 algorithm | 88% | 48-98% | 5/6 | 4.38 s | x1.019 (0.998-1.041) |
+| 4 concurrency | 71% | 33-92% | 3/6 | 4.34 s | x1.009 (0.993-1.021) |
+
+- **H1 holds.** Every level costs the same as a typo, within 5%.
+- **H2 is consistent with the data, not proven.** Accuracy falls level by
+  level, but with 6 problems each the intervals overlap.
+- **Failures are concentrated in a few problems.** Of the 11 wrong answers, 9
+  come from three problems (`algo-knapsack`, `conc-mutex`, `conc-seqlock`),
+  each right once in 4, which is chance. On the last two the model answered A
+  every time. Moving the right letter exposes this; asking once would not.
+
 ## Adding an experiment
 
 Implement `lab.Experiment` (name, summary, about, flags, run, report) in a new
