@@ -42,8 +42,8 @@ type Form struct {
 
 // Forms is the modelling vocabulary.
 var Forms = []Form{
-	{"char", "replace one character: LINE|OLD => NEW, where OLD is a short piece of that line and NEW is the same piece with one character changed", `"|" text " => " text`},
-	{"span", "replace a piece of a line: LINE|OLD => NEW, where OLD is copied from that line", `"|" text " => " text`},
+	{"char", "replace one character: LINE|OLD|NEW, where OLD is a short piece of that line and NEW is the same piece with one character changed", `"|" piece "|" piece "|"?`},
+	{"span", "replace a piece of a line: LINE|OLD|NEW, where OLD is copied from that line", `"|" piece "|" piece "|"?`},
 	{"line", "rewrite one line: LINE|NEW LINE, without indentation", `"|" text`},
 	{"prune", "delete one line: LINE", ``},
 }
@@ -72,11 +72,14 @@ func findForm(name string) (Form, bool) {
 func (f Form) actionGrammar(n int, noQuotes bool) string {
 	g := "root ::= num"
 	if f.grammar != "" {
+		// A piece has no single bar, the separator: the edit ends where the
+		// second piece does. A closing bar is allowed, because models write
+		// one: forbidden, it came out as a double bar inside the edit.
 		class := `[^\n]`
 		if noQuotes {
 			class = "[^\\n`]"
 		}
-		g += " " + f.grammar + "\ntext ::= " + class + "+"
+		g += " " + f.grammar + "\ntext ::= " + class + "+\npiece ::= (" + strings.Replace(class, "]", "|]", 1) + " | \"||\")+"
 	}
 	// A long program needs no list of its lines: Apply checks the number.
 	num := "[1-9]" + strings.Repeat(" [0-9]?", len(strconv.Itoa(n))-1)

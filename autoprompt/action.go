@@ -23,12 +23,9 @@ func Apply(code string, f Form, action string) (string, error) {
 		indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
 		lines[n-1] = indent + strings.TrimSpace(rest)
 	case "char", "span":
-		old, repl, ok := strings.Cut(rest, " => ")
-		if !ok {
-			old, repl, ok = barSeparated(code, rest)
-		}
+		old, repl, ok := splitEdit(rest)
 		if !ok || old == "" {
-			return "", fmt.Errorf("write LINE|OLD => NEW")
+			return "", fmt.Errorf("write LINE|OLD|NEW")
 		}
 		if !strings.Contains(code, old) {
 			old, repl = unquote(old), unquote(repl)
@@ -59,31 +56,32 @@ func Apply(code string, f Form, action string) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-// barSeparated reads OLD|NEW, which models write for OLD => NEW after
-// LINE|OLD. OLD must occur once in the program, so a bar that belongs to the
-// code is not taken for the separator.
-func barSeparated(code, s string) (old, repl string, ok bool) {
+// splitEdit reads OLD|NEW. A double bar is an operator, not a separator, and
+// whatever follows a second single bar is noise. OLD => NEW is read too.
+func splitEdit(s string) (old, repl string, ok bool) {
 	s, _, _ = strings.Cut(s, "</think>") // some models ramble on after the edit
-	for i := range len(s) {
-		if s[i] == '|' && strings.Count(code, s[:i]) == 1 {
-			repl = s[i+1:]
-			// A single bar closes NEW; what follows is noise. A double one
-			// is an operator.
-			for j := 0; j < len(repl); j++ {
-				if repl[j] != '|' {
-					continue
-				}
-				if j+1 < len(repl) && repl[j+1] == '|' {
-					j++
-					continue
-				}
-				repl = repl[:j]
-				break
-			}
-			return s[:i], repl, true
+	var parts []string
+	from := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] != '|' {
+			continue
 		}
+		if i+1 < len(s) && s[i+1] == '|' {
+			i++
+			continue
+		}
+		parts = append(parts, s[from:i])
+		from = i + 1
 	}
-	return "", "", false
+	parts = append(parts, s[from:])
+	if len(parts) == 1 {
+		return strings.Cut(s, " => ")
+	}
+	old, repl = parts[0], parts[1]
+	if !strings.HasSuffix(old, "||") {
+		repl = strings.TrimSuffix(repl, "||") // a closing bar, written twice
+	}
+	return old, repl, true
 }
 
 // unquote removes the backticks a model puts around code in Markdown.

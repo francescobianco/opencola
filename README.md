@@ -265,7 +265,9 @@ report of where the time goes. See [docs/AUDIT.md](docs/AUDIT.md).
 experiment, `one-token`, asks whether a hard bug costs more than a typo when
 both are fixed by a single generated token. The second, `autoprompt`, tests
 [AutoPrompt](docs/AUTOPROMPT.md): a loop of micro-inferences in which the model
-names its own strategy before each small action. See [docs/LAB.md](docs/LAB.md).
+names its own strategy before each small action. `diffusion` tests
+[progressive code diffusion](docs/DIFFUSION.md): a rough application, made from
+a compact specification, that converges piece by piece. See [docs/LAB.md](docs/LAB.md).
 
 ### Driving OpenCola from another agent (OCP)
 

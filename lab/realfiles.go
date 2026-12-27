@@ -59,7 +59,7 @@ Method      The Go files of the current project, of 200 to 500 lines, are
             the output of the tests and the source of the failing test, and
             repairs it in at most --turns turns, in two arms:
 
-            direct   one compact edit per turn: LINE|OLD => NEW
+            direct   one compact edit per turn: LINE|OLD|NEW
             rewrite  the whole corrected file at every turn
 
             --arms enumerate adds a baseline without a model: one-token
@@ -555,7 +555,15 @@ func (r *RealFiles) Report(w io.Writer, run RunFile) error {
 		logs = append(logs, math.Log(p.rewrite.Cost.ModelS/p.direct.Cost.ModelS))
 	}
 	if n == 0 {
-		return errors.New("no defect was tried in both arms")
+		// One arm only: say what it did, there is nothing to compare.
+		for _, k := range keys {
+			for _, t := range []*realTrial{pairs[k].direct, pairs[k].rewrite} {
+				if t != nil {
+					fmt.Fprintf(w, "  %s  %s, %d lines, %s: solved %v, %d turns, %d tokens, %.0fs\n", t.Arm, t.File, t.Lines, t.Defect, t.Solved, len(t.Turns), t.Cost.Generated, t.Cost.ModelS)
+				}
+			}
+		}
+		return nil
 	}
 	tw.Flush()
 	fmt.Fprintln(w, "\n  * the tests pass, but the file differs from the original")

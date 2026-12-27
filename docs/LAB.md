@@ -164,8 +164,31 @@ The failure on `ocp/hub.go` is the harness's, not the model's: its first edit
 was the right one, `err != nil` to `err == nil`, followed by noise that the
 engine pasted into the file. The engine now drops it; the run predates that.
 
-`priming`, the `adaptive`, `engine` and `informed` arms and the `enumerate`
-baseline are built and tested, but have not been run on a model yet.
+### 2026-12-27: the edit format, on the same two files
+
+Models wrote `LINE|OLD|NEW` whatever they were told, so that is now the
+format. A piece cannot contain a single bar, and one closing bar is allowed.
+`direct` alone, compared with the `rewrite` of the interrupted run:
+
+| file | `direct` | `rewrite` |
+|---|---|---|
+| `ocp/hub.go` | turn 1, 34 tokens, 38 s | 4483 tokens, 299 s |
+| `quest/control.go` | turn 2, 31 tokens, 33 s | 2046 tokens, 144 s |
+
+Both restore the original line. The first turn on `control.go` was lost to a
+closing `||`, handled since. The format was adjusted on these very files, so
+this shows that it works, not how often: that needs other defects.
+
+### 2026-12-27: `race` on `conc-seqlock`
+
+One problem, one run per arm, 4 turns: `direct`, `adaptive`, `engine` and
+`informed` all fail. All 16 edits were applicable, so the format is not the
+cause. All 16 are in the reader; the defect is in the writer (`s.seq += 2`).
+Even with the failing schedule in front of it from the start (`informed`), the
+model never looked there. Data:
+`.opencola/lab/autoprompt/2026-12-27T02-52-09.jsonl`.
+
+`priming` and the `enumerate` baseline have not been run on Qwen4 yet.
 
 ## priming: preparatory tokens before a decision
 
@@ -181,6 +204,34 @@ One suspect is the grammar itself: it allowed only a bare `A`, while after a
 colon the natural token is ` A`, with a space, which is a different token. So
 each distribution is read three ways: bare letters, letters with or without a
 space, and all tokens.
+
+## diffusion: a rough application that converges
+
+Is it cheaper to write an application from start to end, or to materialize a
+rough version of all of it and correct it piece by piece? The technique is in
+[DIFFUSION.md](DIFFUSION.md). Three small Python applications, 6 acceptance
+tests each; E is the share of tests that fail.
+
+### 2026-12-27: Qwen4-35B-A3B (yoga), 3 applications
+
+Both arms complete all three. Data: `.opencola/lab/diffusion/`.
+
+| application | `diffusion` | `whole` |
+|---|---|---|
+| tournament | 386 tokens, 32 s | 1276 tokens, 72 s (2 versions) |
+| library | 448 tokens, 38 s | 3567 tokens, 205 s (5 versions) |
+| expenses | 414 tokens, 34 s | 729 tokens, 41 s (1 version) |
+| total | 1248 tokens, 104 s | 5572 tokens, 318 s |
+
+- **The rough version is nearly free**: 33 to 45 tokens of specification.
+- **The gain is in the corrections.** Where `whole` is right at once
+  (expenses) it is almost as fast. Where it is not, it pays for the whole
+  module again, and two rewrites of library were no better than the first.
+  A correction in `diffusion` is one function.
+- **What favours `diffusion` here:** the engine has a template for exactly the
+  storage these tasks need, so the model writes about half of the code. On an
+  application the template does not fit, the start would be worse.
+- Three tasks and one run each: an indication, not a proof.
 
 ## Adding an experiment
 

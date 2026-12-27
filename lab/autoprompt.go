@@ -24,7 +24,7 @@ import (
 // strategies, and with writing the program again.
 type AutoPrompt struct {
 	perLevel, level, turns int
-	arms                   string
+	arms, only             string
 	seed                   int64
 }
 
@@ -77,6 +77,7 @@ func (a *AutoPrompt) Flags(fs *flag.FlagSet) {
 	fs.IntVar(&a.level, "level", 0, "only this level (0: all)")
 	fs.IntVar(&a.turns, "turns", 4, "actions allowed per problem")
 	fs.StringVar(&a.arms, "arms", "auto,random,direct,rewrite", "arms to run")
+	fs.StringVar(&a.only, "only", "", "only problems whose name contains this")
 	fs.Int64Var(&a.seed, "seed", 1, "order of trials and random strategies")
 }
 
@@ -108,7 +109,7 @@ func (a *AutoPrompt) Run(ctx context.Context, env *Env) error {
 			return fmt.Errorf("unknown arm %q (%s)", arm, strings.Join(autoArms, ", "))
 		}
 		for _, p := range (&OneToken{perLevel: a.perLevel}).selected() {
-			if a.level == 0 || p.Level == a.level {
+			if (a.level == 0 || p.Level == a.level) && strings.Contains(p.ID, a.only) {
 				jobs = append(jobs, job{arm, p})
 			}
 		}

@@ -18,7 +18,7 @@ its slowness is no longer the main limit.
         ▼
  1. adapt   the model names a strategy and a form     "invariant span"
  2. expand  the harness turns the names into a hint, a format and a grammar
- 3. act     the model writes one compact action       "8|hi = mid - 1 => hi = mid"
+ 3. act     the model writes one compact action       "8|hi = mid - 1|hi = mid"
  4. apply   the engine edits the program and runs the tests
  5. observe solved: stop. Otherwise undo, show the failure, back to 1
 ```
