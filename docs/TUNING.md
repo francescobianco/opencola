@@ -7,6 +7,58 @@ given machine, model and engine configuration.
 
 ---
 
+## 2026-12-10: audit of the night of 9 December (cycles 14-50)
+
+From the quest's own repository (journal and commits): the Mac was not
+reachable for the transcripts, so per-call figures (thinking cuts, `cd`
+notes, check notes) wait until it is back.
+
+The quest ran from 01:51 to 10:55: 37 cycles, 14.4 minutes each on
+average. At 10:57 cycle 50 failed with "server is shutting down": the
+engine stopped (the Mac went to sleep or was turned off) and nothing ran
+after.
+
+| cycles | binary | generated / cycle | prompt / cycle | cached | min / cycle |
+|---|---|---|---|---|---|
+| 7-11 | H10-H12 | 3948 | 63k | 92% | 13.6 |
+| 12-13 | + thinking budget, no `cd` | 3102 | 73k | 88% | 14.8 |
+| 14-50 | + check fix | 2410 | 69k | 86% | 14.4 |
+
+- **Efficiency.** Generated tokens per cycle fell 39% (3948 to 2410): the
+  thinking budget and the shorter final answer work. The cycle did not get
+  shorter, because the prompt grew (63k to 69k tokens a cycle) and the
+  cache hit fell a little; where the time goes now needs the transcripts.
+- **Failures.** 5 of 37: four hit the step limit without a final answer
+  (cycles 28, 29, 30, 47: the cycle's work is committed but not reported),
+  one is the engine shutting down.
+- **The real problem is going in circles.** Nine hours on one 163-line
+  file: cycles 15-26 on the tokenizer, 31-49 on a generation that fails
+  silently. The model also broke what worked: pick_at/4 deleted by an
+  edit and restored (cycles 12 and 27), a syntax error put into
+  weighted_next/3 (cycle 46, fixed in 49). The smoke test was never
+  confirmed to pass end to end. Yet the judge said "progress" 32 times out
+  of 37 (average 0.93): it judges the report, not the code.
+- **Journal.** In 7 cycles "Done" begins with the text of earlier steps
+  ("…Fixing:DONE: …"): the run's answer joins the content of every step
+  without a separator, and DONE is only found at the start of a line.
+
+What to do next:
+
+1. **Progress from a check, not from the judge.** OpenCola runs the
+   project's test (here `tests/smoke.pl`, declared in the mission) after
+   each cycle and writes its outcome in the journal and the next brief.
+   The judge sees it; a cycle that turns a passing test into a failing one
+   is a regression, said as such (or reverted).
+2. **Regressions in edits.** After an edit, OpenCola tells the model which
+   definitions disappeared from the file (a predicate, a function), like
+   the syntax check does.
+3. **The step limit.** When a cycle stops without a final answer, ask for
+   the report with one more call without tools (the work is there).
+4. **Journal.** Take the report from the last step's answer, and find DONE
+   anywhere in it.
+5. **The Mac.** Keep it awake while a quest runs (`caffeinate -s` around
+   the quest, or the energy settings).
+
 ## 2026-12-09: thinking budget and the `cd` habit (implemented)
 
 - **Thinking budget.** The long final answers were mostly thinking (5244
