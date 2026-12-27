@@ -125,6 +125,7 @@ type CompletionRequest struct {
 	Grammar         string // GBNF grammar constraining the output (llama.cpp)
 	TopLogprobs     int    // alternatives to report for each generated token
 	DisableThinking bool   // ask reasoning models to answer directly
+	NoCache         bool   // process the whole prompt anew (llama.cpp cache_prompt=false), for measurements
 }
 
 // TokenLogprob is one generated token, with its log probability and the most

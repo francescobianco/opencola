@@ -148,6 +148,7 @@ type chatRequest struct {
 	TopLogprobs        int            `json:"top_logprobs,omitempty"`
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
 	IDSlot             *int           `json:"id_slot,omitempty"`         // llama.cpp
+	CachePrompt        *bool          `json:"cache_prompt,omitempty"`    // llama.cpp
 	ReturnProgress     bool           `json:"return_progress,omitempty"` // llama.cpp: stream prefill progress
 }
 
@@ -342,6 +343,10 @@ func (p *OpenAIProvider) Complete(ctx context.Context, cr CompletionRequest) (Co
 	if cr.TopLogprobs > 0 {
 		req.Logprobs = true
 		req.TopLogprobs = cr.TopLogprobs
+	}
+	if cr.NoCache {
+		off := false
+		req.CachePrompt = &off
 	}
 	if cr.DisableThinking {
 		req.ChatTemplateKwargs = map[string]any{"enable_thinking": false}

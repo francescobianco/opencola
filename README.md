@@ -259,6 +259,12 @@ machine: new prompt tokens, prefill and decode seconds, queue wait, and what
 each tool result cost the next model call. `opencola audit` turns them into a
 report of where the time goes. See [docs/AUDIT.md](docs/AUDIT.md).
 
+### The lab: experiments on the local model
+
+`opencola lab` measures what a model can do and what it costs. The first
+experiment, `one-token`, asks whether a hard bug costs more than a typo when
+both are fixed by a single generated token. See [docs/LAB.md](docs/LAB.md).
+
 ### Driving OpenCola from another agent (OCP)
 
 OpenCola is meant to be driven, observed and tuned by a more capable coding
@@ -335,6 +341,7 @@ session/         conversation history and per-project snapshots
 quest/           endless quests: cycles, journal, notes, progress
 ocp/             OpenCola Control Protocol server
 transcript/      session recording for audit
+lab/             experiments on the local model (opencola lab)
 config/          JSON and .env config loading
 tests/           tmux-based TUI tests, captures and fixtures
 docs/            mission, oracle design, OCP spec, quests, tuning journal, roadmap, assets

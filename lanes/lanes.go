@@ -323,6 +323,20 @@ func (r *Router) choose(ctx context.Context, lane string, target Target, context
 	return out, nil
 }
 
+// ReadChoice reads a lettered answer over n options: the chosen index (-1 when
+// the text is not a valid letter) and the probability of each option,
+// renormalized over the valid ones (nil without logprobs).
+func ReadChoice(res provider.CompletionResult, n int) (int, []float64) {
+	var probs []float64
+	if ranking := rankLetters(res.Tokens, n); ranking != nil {
+		probs = make([]float64, n)
+		for _, s := range ranking {
+			probs[s.idx] = s.p
+		}
+	}
+	return letterIndex(res.Text, n), probs
+}
+
 type letterScore struct {
 	idx int
 	p   float64
