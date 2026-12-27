@@ -34,7 +34,7 @@ type Experiment interface {
 }
 
 // All lists the experiments, oldest first.
-func All() []Experiment { return []Experiment{&OneToken{}} }
+func All() []Experiment { return []Experiment{&OneToken{}, &AutoPrompt{}} }
 
 // Find returns the experiment called name, or nil.
 func Find(name string) Experiment {

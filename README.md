@@ -263,7 +263,9 @@ report of where the time goes. See [docs/AUDIT.md](docs/AUDIT.md).
 
 `opencola lab` measures what a model can do and what it costs. The first
 experiment, `one-token`, asks whether a hard bug costs more than a typo when
-both are fixed by a single generated token. See [docs/LAB.md](docs/LAB.md).
+both are fixed by a single generated token. The second, `autoprompt`, tests
+[AutoPrompt](docs/AUTOPROMPT.md): a loop of micro-inferences in which the model
+names its own strategy before each small action. See [docs/LAB.md](docs/LAB.md).
 
 ### Driving OpenCola from another agent (OCP)
 
@@ -341,6 +343,7 @@ session/         conversation history and per-project snapshots
 quest/           endless quests: cycles, journal, notes, progress
 ocp/             OpenCola Control Protocol server
 transcript/      session recording for audit
+autoprompt/      loop of micro-inferences with self-chosen strategies
 lab/             experiments on the local model (opencola lab)
 config/          JSON and .env config loading
 tests/           tmux-based TUI tests, captures and fixtures

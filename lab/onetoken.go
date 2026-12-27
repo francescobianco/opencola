@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -134,8 +135,17 @@ func (p Problem) prompt(order []int) string {
 	return lanes.ChoicePrompt("Purpose: "+p.Task+"\n\n"+code.String(), "Which edit repairs the program?", labels)
 }
 
-// passes runs the program and its tests in Python.
+// passes tells whether the program passes its tests.
 func (p Problem) passes(ctx context.Context, python, code string) (bool, error) {
+	ok, _, err := p.check(ctx, python, code)
+	return ok, err
+}
+
+var testFrame = regexp.MustCompile(`File "<stdin>", line (\d+)`)
+
+// check runs the program and its tests in Python. When they fail it returns
+// the error, with the line of the tests that raised it.
+func (p Problem) check(ctx context.Context, python, code string) (bool, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	// A wrong edit may loop forever, even inside one step: a CPU limit is the
@@ -148,12 +158,28 @@ func (p Problem) passes(ctx context.Context, python, code string) (bool, error) 
 	script += fmt.Sprintf("exec(compile(%s, 'program', 'exec'))\n%s\nprint('PASS')\n", pyString(code), p.Test)
 	cmd := exec.CommandContext(ctx, python, "-I", "-W", "ignore", "-")
 	cmd.Stdin = strings.NewReader(script)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
-		return false, err
+		return false, "", err
 	}
-	return err == nil && strings.TrimSpace(string(out)) == "PASS", nil
+	if err == nil && strings.HasSuffix(strings.TrimSpace(string(out)), "PASS") {
+		return true, "", nil
+	}
+	trace := strings.TrimSpace(stderr.String())
+	if trace == "" {
+		return false, "the program does not finish", nil
+	}
+	failure := trace[strings.LastIndex(trace, "\n")+1:]
+	if m := testFrame.FindAllStringSubmatch(trace, -1); m != nil && !strings.Contains(failure, "SyntaxError") {
+		n, _ := strconv.Atoi(m[len(m)-1][1])
+		if lines := strings.Split(script, "\n"); n > 0 && n <= len(lines) {
+			failure += " at: " + strings.TrimSpace(lines[n-1])
+		}
+	}
+	return false, failure, nil
 }
 
 // pyString is s as a Python literal (JSON strings are valid Python).

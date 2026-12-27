@@ -73,6 +73,63 @@ Prompts of 456 tokens, 4 rotations. Data:
   each right once in 4, which is chance. On the last two the model answered A
   every time. Moving the right letter exposes this; asking once would not.
 
+### 2026-12-27: one token against written reasoning, 48 trials
+
+The same 24 problems, asked once each, with up to 600 tokens of reasoning
+allowed. Data: `.opencola/lab/one-token/2026-12-27T01-54-24.jsonl`.
+
+| | right | syntax | local logic | algorithm | concurrency |
+|---|---|---|---|---|---|
+| one token | 20/24 | 6/6 | 6/6 | 5/6 | 3/6 |
+| reasoning allowed | 24/24 | 6/6 | 6/6 | 6/6 | 6/6 |
+
+- Allowing text repairs all four failures, for about twice the time of a
+  one-token decision, not the hundredfold a long generation would cost.
+- In 14 of 24 replies the model wrote only `ANSWER: X`, 5 tokens or so, and
+  no reasoning. Two of the four repaired failures (`conc-mutex`,
+  `conc-seqlock`) are of this kind. Either the freedom to begin the answer in
+  its own way helps, or it is luck: each problem was asked in one position
+  only. To settle it: `--think 600 --rotations 4`.
+- The timings of this run are noisier than those of the first (another client
+  may have used the engine), so read its accuracy, not its cost.
+
+## autoprompt: self-chosen strategies in a loop
+
+Can a model repair a program through tiny actions, and does naming a strategy
+before each one help? The technique, the arms and what they separate are in
+[AUTOPROMPT.md](AUTOPROMPT.md).
+
+### 2026-12-27: Qwen4-35B-A3B (yoga), 24 problems, 4 arms
+
+Up to 4 turns per problem. Data:
+`.opencola/lab/autoprompt/2026-12-27T02-03-11.jsonl`.
+
+| arm | solved | at the first turn | tokens per solved | model seconds per solved |
+|---|---|---|---|---|
+| `auto` | 22/24 | 13 | 33 | 11.2 |
+| `random` | 21/24 | 13 | 57 | 8.9 |
+| `direct` | 23/24 | 15 | 28 | 6.0 |
+| `rewrite` | 22/24 | 22 | 99 | 8.3 |
+
+- **No benefit from strategies here.** `auto` solves no problem that `direct`
+  misses, and takes 1.9 times its model time: one more call per turn, and the
+  menu in the prompt. Choosing does not beat chance either (2 against 1).
+- **Compact actions are the useful part.** `direct` solves what `rewrite`
+  solves, and one more, with 28% of the tokens and 72% of the time.
+- **`rewrite` is right at the first turn or never** (22 of 22), while compact
+  actions need the feedback of the tests more often.
+- **Part of the failures were format, not reasoning.** `auto` lost `conc-aba`
+  with the right repair, written between backticks and rejected four times;
+  `random` lost `syntax-colon` and `syntax-dict` by writing `|` for `=>`.
+  Backticks are now excluded by the grammar; this run predates that.
+- **The problems are too easy to tell the arms apart**: 21 to 23 of 24
+  everywhere, and no difference is statistically significant. Only
+  `conc-seqlock` resists all arms.
+
+This run tests strategies as words in the context. It says nothing yet about
+strategies that run an analysis. Next: harder and longer programs, and names
+with an engine behind them (`race` showing the schedule that fails).
+
 ## Adding an experiment
 
 Implement `lab.Experiment` (name, summary, about, flags, run, report) in a new
